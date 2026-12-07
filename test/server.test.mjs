@@ -438,10 +438,11 @@ test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de 
   const workspace = join(tmpdir(), 'mesa proyecto');
   const appData = fileURLToPath(new URL('../data', import.meta.url));
   const absolute = '//' + appData.replaceAll('\\', '/').replace(/^\/+/, '');
-  const expected = [
-    ...['profiles/**', 'archive/**', '*.json'].flatMap(path => ['Read', 'Edit', 'Write'].map(tool => `${tool}(${absolute}/${path})`)),
-    ...['Edit', 'Write'].map(tool => `${tool}(${absolute}/uploads/**)`),
-  ];
+  const normalized = absolute.replace(/^\/\/([A-Za-z]):\//, (_, drive) => '//' + drive.toLowerCase() + '/');
+  const expected = [...new Set([normalized, absolute])].flatMap(base => [
+    ...['profiles/**', 'archive/**', '*.json'].flatMap(path => ['Read', 'Edit', 'Write'].map(tool => `${tool}(${base}/${path})`)),
+    ...['Edit', 'Write'].map(tool => `${tool}(${base}/uploads/**)`),
+  ]);
   assert.deepEqual(DATA_DENY, expected);
   const attachmentsDir = join(appData, 'uploads', 'sala');
   for (const tools of ['read', 'write']) {
@@ -453,6 +454,20 @@ test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de 
     assert.deepEqual(args.filter((value, i) => args[i - 1] === '--add-dir'), [workspace, attachmentsDir]);
     assert.ok(!denied.some(rule => rule.includes('./data/') || rule.includes(workspace.replaceAll('\\', '/'))));
     assert.ok(denied.includes('mcp__*'));
+  }
+});
+
+test('Claude genera bloqueos absolutos sin dos puntos y conserva la alternativa Windows', () => {
+  const normalizedRules = DATA_DENY.filter(rule => !rule.includes(':'));
+  assert.equal(normalizedRules.length, 11);
+  assert.ok(normalizedRules.every(rule => /^(Read|Edit|Write)\(\/\/[^:]+\)$/.test(rule)));
+  if (process.platform === 'win32') {
+    const drive = fileURLToPath(new URL('../data', import.meta.url))[0].toLowerCase();
+    assert.ok(normalizedRules.some(rule => rule.startsWith(`Read(//${drive}/`) && rule.endsWith('/data/profiles/**)')));
+    for (const rule of normalizedRules) {
+      const alternate = rule.replace(`//${drive}/`, `//${drive.toUpperCase()}:/`);
+      assert.ok(DATA_DENY.includes(alternate), alternate);
+    }
   }
 });
 
