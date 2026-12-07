@@ -1,0 +1,9 @@
+node_modules/
+*.tmp
+# Perfiles de CLI por sala: pueden contener sesiones/credenciales.
+data/profiles/
+# Historial de salas: local, no versionar. rooms-demo.json sí es fixture versionado.
+data/rooms*.json
+!data/rooms-demo.json
+# Respaldos de conversaciones: contienen el historial completo.
+respaldo-*.txt
