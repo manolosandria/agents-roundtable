@@ -3,8 +3,8 @@ const h = (tag, props = {}, ...kids) => { const n = Object.assign(document.creat
 const ENG = { codex: 'Codex', claude: 'Claude' };
 let config = null, rooms = [], room = null, source = null, globalSource = null;
 
-async function api(method, path, body) {
-  const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+async function api(method, path, body, signal) {
+  const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw Error(out.error || 'Error ' + res.status);
   return out;
@@ -50,9 +50,6 @@ async function openRoom(id) {
   pendingFiles = []; drawAttachments();
   el('room-list').parentElement.classList.remove('open'); el('rooms-toggle').textContent = 'Salas ▾'; el('rooms-toggle').setAttribute('aria-expanded', 'false');
   localStorage.setItem('mesa-room', id);
-  source?.close();
-  source = new EventSource('/api/rooms/' + id + '/events');
-  source.onmessage = e => onEvent(JSON.parse(e.data));
   el('room').hidden = false; el('side').hidden = false;
   drawAll(); loadRooms();
 }
@@ -205,10 +202,14 @@ async function addFiles(list) {
     if (file.size > MAX_FILE) { status(`«${name}» pesa más de 10 MB y no se adjuntó.`); continue; }
     const f = { name, type: file.type || 'application/octet-stream', size: file.size, uploading: true, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null };
     pendingFiles.push(f); drawAttachments();
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 60000);
     try {
-      const out = await api('POST', `/api/rooms/${rid}/attachments`, { name, type: f.type, data: await toBase64(file) });
+      const out = await api('POST', `/api/rooms/${rid}/attachments`, { name, type: f.type, data: await toBase64(file) }, ctl.signal);
       f.id = out.id; f.uploading = false;
-    } catch (e) { pendingFiles = pendingFiles.filter(p => p !== f); status('No se subió «' + name + '»: ' + e.message); }
+    } catch (e) {
+      pendingFiles = pendingFiles.filter(p => p !== f);
+      status('No se subió «' + name + '»: ' + (e.name === 'AbortError' ? 'tardó demasiado (¿muchas pestañas de la Mesa abiertas?)' : e.message));
+    } finally { clearTimeout(timer); }
     if (room?.id !== rid) return; // cambiaste de sala: la lista ya se vació
     drawAttachments();
   }
@@ -266,7 +267,7 @@ el('s-network').onchange = async () => {
 };
 el('delete-room').onclick = guard(async () => {
   if (!confirm('¿Borrar la sala «' + room.name + '» y todo su historial? No se puede deshacer.')) return;
-  await api('DELETE', '/api/rooms/' + room.id); source?.close(); room = null;
+  await api('DELETE', '/api/rooms/' + room.id); room = null;
   el('room').hidden = true; el('side').hidden = true; await loadRooms();
   if (rooms[0]) openRoom(rooms[0].id);
 });
@@ -288,7 +289,13 @@ try {
   el('a-engine').append(...Object.entries(config.engines).map(([v, t]) => h('option', { value: v, textContent: t })));
   el('a-effort').append(...config.efforts.map(v => h('option', { value: v, textContent: v ? 'Esfuerzo ' + v : 'Esfuerzo por defecto' })));
   globalSource = new EventSource('/api/rooms/*/events');
-  globalSource.onmessage = e => { const ev = JSON.parse(e.data); if (ev.type === 'notify') browserNotify(ev.title, ev.body); if (ev.type === 'status' && ev.roomId !== room?.id) loadRooms(); };
+  // Una sola conexión SSE por pestaña (el navegador limita a 6 por servidor)
+  globalSource.onmessage = e => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'notify') browserNotify(ev.title, ev.body);
+    if (room && ev.roomId === room.id) onEvent(ev);
+    else if (ev.type === 'status') loadRooms();
+  };
   await loadRooms();
   const last = localStorage.getItem('mesa-room');
   const pick = rooms.find(r => r.id === last) || rooms[0];

@@ -1,6 +1,6 @@
 // Salas, agentes, debate multi-turno, orquestador, aprobaciones y bitácora.
 import { readFile, writeFile, rename, mkdir, stat, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply } from './engines.mjs';
 
@@ -200,6 +200,15 @@ export class Store {
     const r = this.room(roomId), u = r.uploads.find(x => x.id === attId);
     if (!u) throw fail(404, 'Adjunto no encontrado.');
     return { ...u, path: join(this.uploadsDir, r.id, u.file) };   // ruta recalculada: no confía en la guardada
+  }
+  cliAttachments(r) {
+    // Los acuses y respuestas posteriores no sustituyen el último mensaje de la persona.
+    const last = r.messages.findLast(m => m.role === 'human');
+    if (!last?.attachments?.length) return { attachmentsDir: '', images: [] };
+    const attachmentsDir = resolve(this.uploadsDir, r.id);
+    const uploads = last.attachments.map(a => this.upload(r.id, a.id));
+    if (uploads.some(u => dirname(resolve(u.path)) !== attachmentsDir)) throw fail(400, 'Ruta de adjunto inválida.');
+    return { attachmentsDir, images: uploads.filter(u => /^image\/(png|jpeg|gif|webp|bmp)$/.test(u.type)).map(u => resolve(u.path)) };
   }
 
   addAgent(roomId, input) {
@@ -486,7 +495,7 @@ export class Store {
       if (signal.aborted) throw fail(499, 'Cancelado.');
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await invokeCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
+      return await invokeCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
     } finally { release(); }
   }
   profileDirs(r) {

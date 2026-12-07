@@ -45,7 +45,7 @@ const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 // Push, reset, clean, checkout, borrar, instalar y red siguen en HARD_DENY.
 export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(git switch:*)', 'Bash(git worktree:*)', 'Bash(git stash:*)', 'Bash(git merge:*)', 'Bash(git tag:*)', 'Bash(git rev-parse:*)', 'Bash(git config --get:*)', 'Bash(git rm --cached:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(node:*)', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(node --test:*)'];
 export const HARD_DENY = ['Bash(rm:*)', 'Bash(del:*)', 'Bash(rmdir:*)', 'Bash(Remove-Item:*)', 'Bash(git push:*)', 'Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git checkout:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(winget:*)', 'WebFetch', 'WebSearch'];
-export function codexArgs({ model, effort, tools, winSandbox, workspace = '', network = false }) {
+export function codexArgs({ model, effort, tools, winSandbox, workspace = '', network = false, images = [] }) {
   return ['-a', 'never',
     ...(tools === 'none' ? ['-c', 'features.shell_tool=false'] : []),
     '-c', "web_search='disabled'", '-c', 'features.apps=false', '-c', 'features.plugins=false',
@@ -54,9 +54,10 @@ export function codexArgs({ model, effort, tools, winSandbox, workspace = '', ne
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []),
     ...(winSandbox && /^[a-z_-]{1,20}$/.test(winSandbox) ? ['-c', 'windows.sandbox=' + winSandbox] : []),
+    ...images.flatMap(path => ['-i', path]),
     '--json', '-'];
 }
-export function claudeArgs({ model, effort, tools, allow = [], workspace = '' }, mcpFile) {
+export function claudeArgs({ model, effort, tools, allow = [], workspace = '', attachmentsDir = '' }, mcpFile) {
   const extra = allow.filter(r => RULE.test(r));
   const perm = tools === 'none' ? []
     : tools === 'read' ? ['--tools', READ_TOOLS.join(','), '--allowedTools', ...READ_TOOLS, ...extra.filter(r => !r.startsWith('Bash')), '--permission-mode', 'dontAsk']
@@ -65,6 +66,7 @@ export function claudeArgs({ model, effort, tools, allow = [], workspace = '' },
   const deny = tools === 'write' ? HARD_DENY.filter(d => !extra.includes(d)) : [];
   return ['-p', ...(tools === 'none' ? ['--tools', ''] : perm),
     ...(workspace && tools !== 'none' ? ['--add-dir', workspace] : []),
+    ...(attachmentsDir ? ['--add-dir', attachmentsDir] : []),
     '--disallowedTools', 'mcp__*', ...deny,'--strict-mcp-config', '--mcp-config', mcpFile, '--setting-sources', '',
     '--no-session-persistence', '--output-format', 'json',
     ...(model ? ['--model', model] : []),
@@ -95,7 +97,7 @@ export function parseReply(engine, stdout) {
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, profile = null, signal, timeoutMs = 120000 }) {
+export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000 }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   try {
     if (signal.aborted) throw fail(499, 'Turno cancelado.');
@@ -103,7 +105,8 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], n
     const mcpFile = join(dir, 'no-mcp.json');
     if (agent.engine === 'claude') await writeFile(mcpFile, '{"mcpServers":{}}');
     if (workspace && !WORKSPACE_PATH.test(workspace)) throw fail(400, 'Carpeta del proyecto inválida.');
-    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '' };
+    for (const path of [attachmentsDir, ...images]) if (path && !WORKSPACE_PATH.test(path)) throw fail(400, 'Ruta de adjunto inválida.');
+    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '', attachmentsDir, images };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
     const args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
     const win = process.platform === 'win32';

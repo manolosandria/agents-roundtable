@@ -324,3 +324,12 @@ test('adjuntos: subir, servir, adjuntar al mensaje y aislar por sala', async t =
   assert.equal((await call('POST', `/api/rooms/${a.id}/attachments`, { name: 'big.bin', data: big })).status, 413);
   assert.equal(safeName('CON.txt'), 'archivo_CON.txt');
 });
+
+test('adjuntos llegan a los CLI: -i para Codex y --add-dir solo de adjuntos para Claude', () => {
+  const c = codexArgs({ tools: 'none', images: ['C:\\x\\a.png', 'C:\\x\\b.png'] });
+  assert.deepEqual(c.filter((v, i) => c[i - 1] === '-i'), ['C:\\x\\a.png', 'C:\\x\\b.png']);
+  assert.ok(!codexArgs({ tools: 'none' }).includes('-i'));
+  const n = claudeArgs({ tools: 'none', attachmentsDir: 'C:\\up\\sala' }, 'f.json');
+  assert.deepEqual(n.filter((v, i) => n[i - 1] === '--add-dir'), ['C:\\up\\sala']);
+  assert.ok(!claudeArgs({ tools: 'none' }, 'f.json').includes('--add-dir'));
+});
