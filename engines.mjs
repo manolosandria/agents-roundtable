@@ -365,7 +365,15 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
       const stop = err => {
         if (problem) return;
         problem = err;
-        if (win && proc.pid) { const t = spawn('taskkill.exe', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); t.on('error', () => proc.kill()); t.on('exit', code => { if (code) proc.kill(); }); }
+        if (win && proc.pid) {
+          // taskkill /T mata el árbol (cmd → .cmd → node → exe); proc.kill solo mataría cmd.exe. Si falla, se reintenta una vez.
+          const kill = (retry) => {
+            const t = spawn('taskkill.exe', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            const again = () => retry ? setTimeout(() => kill(false), 500) : proc.kill();
+            t.on('error', again); t.on('exit', code => { if (code) again(); });
+          };
+          kill(true);
+        }
         else proc.kill('SIGKILL');
       };
       const abort = () => stop(fail(499, 'Turno cancelado.'));
