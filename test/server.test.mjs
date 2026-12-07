@@ -8,7 +8,7 @@ import { join, dirname, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../server.mjs';
 import { parseReply, progressFrom, codexArgs, claudeArgs, SAFE_BASH, DATA_DENY } from '../engines.mjs';
-import { Store, buildPrompt, history, mentions, controlText, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
+import { Store, buildPrompt, approvalPrompt, history, mentions, controlText, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
 
@@ -77,6 +77,101 @@ test('compresión automática antes del agente al pasar 30000 caracteres', async
   await wait(store, r.id);
   assert.equal(calls, 1);
   assert.ok(r.summary);
+});
+
+test('prompts conservan un prefijo exacto entre turnos; tokens y aprobación quedan al final', () => {
+  const store = new Store(null), r = store.createRoom({});
+  const orch = r.agents[0], requester = r.agents[1];
+  store.push(r, { role: 'human', text: 'Principio estable' });
+  const first = buildPrompt(r, orch);
+  const approval = approvalPrompt(r, orch, requester, 'Primera solicitud');
+  const prefix = prompt => prompt.slice(0, prompt.indexOf('\n\nEstado del turno:'));
+  const firstHistory = history(r);
+  store.push(r, { role: 'agent', name: requester.name, engine: requester.engine, text: 'Nuevo resultado' });
+  store.recordUsage(r, orch, { input: 160000, cached: 0, output: 100 });
+  const second = buildPrompt(r, orch);
+  const nextApproval = approvalPrompt(r, orch, requester, 'Segunda solicitud');
+  assert.ok(second.startsWith(prefix(first)));
+  assert.ok(nextApproval.startsWith(prefix(approval)));
+  assert.ok(history(r).startsWith(firstHistory));
+  for (const prompt of [second, nextApproval]) {
+    assert.ok(prompt.indexOf('⚠') > prompt.indexOf('Estado del turno:'));
+    assert.ok(prompt.indexOf('Nuevo resultado') < prompt.indexOf('Estado del turno:'));
+  }
+  assert.ok(nextApproval.includes('Codex pide aprobación para: «Segunda solicitud».'));
+  assert.match(nextApproval, /Segunda solicitud»\.\n\nResponde en una sola línea: APROBADO, RECHAZADO o ESCALAR, seguido de una razón breve\.$/);
+  assert.ok(second.endsWith('Ahora te toca a ti, Orquestador.'));
+  assert.ok(!buildPrompt(r, requester).includes('Estado del turno:'));
+});
+
+test('history conserva el principio; aprobaciones usan solo los últimos 12000 caracteres', () => {
+  const store = new Store(null), r = store.createRoom({});
+  store.push(r, { role: 'human', text: 'PRIMERO ' + 'x'.repeat(25000) });
+  store.push(r, { role: 'human', text: 'ÚLTIMO ' + 'y'.repeat(25000) });
+  assert.ok(history(r).length > 48000);
+  assert.ok(history(r).includes('PRIMERO'));
+  assert.ok(history(r).includes('ÚLTIMO'));
+  const approval = approvalPrompt(r, r.agents[0], r.agents[1], 'Revisar');
+  assert.ok(!approval.includes('PRIMERO'));
+  assert.ok(approval.includes(history(r).slice(-12000)));
+  assert.ok(approval.length < 14000);
+});
+
+test('al exceder el límite comprime aun tras fallo previo y reduce los ocho mensajes retenidos', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  for (let i = 0; i < 8; i++) store.push(r, { role: 'human', text: `mensaje ${i} ` + 'x'.repeat(7000) });
+  let calls = 0;
+  store.callCLI = async () => { calls++; return 'Resumen íntegro de las decisiones'; };
+  await store.prepareHistory(r, { controller: new AbortController(), compactFailed: true });
+  assert.equal(calls, 1);
+  assert.ok(history(r).length <= 48000);
+  assert.match(history(r), /Resumen íntegro/);
+  assert.match(history(r), /mensaje 7/);
+  assert.equal(r.messages.filter(m => m.role === 'human').length, 8, 'no borra los mensajes originales');
+});
+
+test('una compresión fallida sobre el límite detiene el envío sin recortar mensajes', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: `mensaje ${i} ` + 'x'.repeat(5000) });
+  store.callCLI = async () => { throw Error('fallo simulado'); };
+  await assert.rejects(store.prepareHistory(r, { controller: new AbortController() }), /supera 48000/);
+  assert.match(history(r), /mensaje 0/);
+  assert.match(history(r), /mensaje 11/);
+  assert.equal(r.summary, null);
+});
+
+test('el límite de historial detiene la sala tras un intento sin consumir turnos de agentes', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: `mensaje ${i} ` + 'x'.repeat(5000) });
+  let compressions = 0, replies = 0;
+  store.callCLI = async () => { compressions++; throw Error('fallo simulado'); };
+  store.reply = async () => { replies++; return '[PASO]'; };
+  store.post(r.id, { text: 'continúa' });
+  await wait(store, r.id);
+  assert.equal(compressions, 1);
+  assert.equal(replies, 0);
+  assert.equal(r.messages.filter(m => m.kind === 'turn').length, 1);
+  assert.ok(!r.messages.some(m => /no respondió|tope de .* turnos/.test(m.text)));
+  assert.match(r.messages.at(-1).text, /El historial supera 48000/);
+  assert.match(history(r), /mensaje 0/);
+});
+
+test('aprobaciones comprimen antes de invocar al orquestador', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: `mensaje ${i} ` + 'x'.repeat(5000) });
+  store.callCLI = async () => 'Resumen para decidir';
+  let called = false;
+  store.reply = async (room, agent, prompt) => {
+    called = true;
+    assert.ok(prompt.includes(history(room).slice(-12000)));
+    assert.ok(history(room).length <= 48000);
+    assert.ok(prompt.includes('Codex pide aprobación para: «Revisar código».'));
+    assert.match(prompt, /Responde en una sola línea: APROBADO, RECHAZADO o ESCALAR, seguido de una razón breve\.$/);
+    return 'RECHAZADO — falta detalle';
+  };
+  const result = await store.requestApproval(r, { controller: new AbortController(), queue: [], turns: 0 }, r.agents[1], 'Revisar código');
+  assert.equal(result, 'continue');
+  assert.ok(called);
 });
 
 test('reset archiva mensajes y resumen antes de vaciar; permite conservar o quitar resumen', async t => {
