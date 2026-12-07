@@ -37,8 +37,14 @@
   </main>
 
   <aside id="side" class="side" hidden>
-    <details open><summary>Aprobaciones <span id="pending-count" class="pill" hidden></span></summary><div id="approvals"></div></details>
-    <details><summary>Agentes</summary>
+    <div class="tabs" role="tablist" aria-label="Panel de la sala">
+      <button type="button" role="tab" id="tab-approvals" data-tab="approvals" aria-selected="true" aria-controls="panel-approvals">Aprobaciones <span id="pending-count" class="pill" hidden></span></button>
+      <button type="button" role="tab" id="tab-agents" data-tab="agents" aria-selected="false" aria-controls="panel-agents">Agentes</button>
+      <button type="button" role="tab" id="tab-room" data-tab="room" aria-selected="false" aria-controls="panel-room">Sala</button>
+      <button type="button" role="tab" id="tab-log" data-tab="log" aria-selected="false" aria-controls="panel-log">Bitácora</button>
+    </div>
+    <section class="panel" id="panel-approvals" role="tabpanel" aria-labelledby="tab-approvals"><div id="approvals"></div></section>
+    <section class="panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
       <form id="add-agent" class="stack">
         <div class="row"><input id="a-name" maxlength="24" placeholder="Nombre" required><select id="a-engine"></select></div>
         <div class="row"><input id="a-model" maxlength="64" placeholder="Modelo (vacío = por defecto)"><select id="a-effort"></select></div>
@@ -46,12 +52,15 @@
         <label class="check"><input type="checkbox" id="a-orch"> Orquestador</label>
         <button>Añadir agente</button>
       </form>
-    </details>
-    <details><summary>Sala</summary>
+    </section>
+    <section class="panel" id="panel-room" role="tabpanel" aria-labelledby="tab-room" hidden>
       <form id="room-settings" class="stack">
         <label>Carpeta del proyecto<input id="s-workspace" placeholder="C:\ruta\al\proyecto (vacío = raíz de la app)"></label>
+        <p class="caption">Es la carpeta donde trabajan los agentes de esta sala: ahí leen y editan. Vacía = la propia app (Mesa de Agentes). Para trabajar en otro proyecto, crea otra sala con su ruta.</p>
         <label>Herramientas<select id="s-tools"><option value="none">Ninguna (solo conversación)</option><option value="read">Leer la carpeta</option><option value="write">Leer y editar la carpeta</option></select></label>
         <p id="tools-info" class="caption"></p>
+        <label class="check"><input type="checkbox" id="s-network"> Dar red a Codex (salir a internet)</label>
+        <p id="network-info" class="caption"></p>
         <label>Tope de turnos por mensaje<input id="s-turns" type="number" min="1" max="30"></label>
         <label>Perfil de cuentas<input id="s-profile" maxlength="24" placeholder="vacío = tus sesiones globales"></label>
         <p id="profile-info" class="caption"></p>
@@ -61,8 +70,8 @@
         <button>Guardar sala</button>
         <button type="button" id="delete-room" class="danger">Borrar sala</button>
       </form>
-    </details>
-    <details><summary>Bitácora de decisiones</summary><div id="log" class="log"></div></details>
+    </section>
+    <section class="panel" id="panel-log" role="tabpanel" aria-labelledby="tab-log" hidden><div id="log" class="log"></div></section>
   </aside>
 </div>
 </body></html>

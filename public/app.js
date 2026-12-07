@@ -9,6 +9,15 @@ async function api(method, path, body) {
   if (!res.ok) throw Error(out.error || 'Error ' + res.status);
   return out;
 }
+let lastPending = 0, lastRoomId = null;
+function showTab(name) {
+  for (const t of document.querySelectorAll('.tabs [role=tab]')) {
+    const on = t.dataset.tab === name;
+    t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1;
+    el('panel-' + t.dataset.tab).hidden = !on;
+  }
+}
+for (const t of document.querySelectorAll('.tabs [role=tab]')) t.onclick = () => showTab(t.dataset.tab);
 const status = msg => { el('status').textContent = msg || ''; };
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { status(e.message); } };
 const time = t => new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
@@ -52,9 +61,9 @@ function drawRun() {
 function drawAgents() {
   const box = el('agents'); box.replaceChildren();
   for (const a of room.agents) {
-    const chip = h('div', { className: 'chip ' + a.engine + (a.active ? '' : ' off') + (a.role === 'orchestrator' ? ' orch' : ''), title: (a.persona || 'Sin rol') + (a.model ? '\nModelo: ' + a.model : '') },
+    const chip = h('div', { className: 'chip ' + a.engine + (a.active ? '' : ' off') + (a.role === 'orchestrator' ? ' orch' : ''), title: (a.persona || 'Sin rol') + '\nModelo: ' + (a.model || 'por defecto') + '\nEsfuerzo: ' + (a.effort || 'por defecto') },
       h('b', { textContent: (a.role === 'orchestrator' ? '★ ' : '') + a.name }),
-      h('small', { textContent: ENG[a.engine] + (a.model ? ' · ' + a.model : '') }));
+      h('small', { textContent: ENG[a.engine] + ' · ' + (a.model || 'modelo por defecto') + ' · ' + (a.effort || 'esfuerzo por defecto') }));
     const toggle = h('button', { type: 'button', className: 'mini', textContent: a.active ? 'Pausar' : 'Activar' });
     toggle.onclick = guard(() => api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, { active: !a.active }));
     const edit = h('button', { type: 'button', className: 'mini', textContent: 'Rol' });
@@ -82,7 +91,7 @@ function drawMessage(m, live) {
   log.querySelector('.empty')?.remove();
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   let node;
-  if (m.role === 'system') node = h('p', { className: 'sys' + (m.kind === 'approval' ? ' approval' : ''), textContent: m.text });
+  if (m.role === 'system') node = h('p', { className: 'sys' + (m.kind === 'approval' ? ' approval' : '') + (m.kind === 'turn' ? ' turn' + (m.text.startsWith('✖') ? ' fail' : '') : ''), textContent: m.text });
   else if (m.kind === 'pass') node = h('p', { className: 'sys', textContent: m.name + ' pasó.' });
   else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) },
     h('header', {}, h('b', { textContent: m.name }), h('small', { textContent: (m.engine ? ENG[m.engine] + (m.model ? ' · ' + m.model : '') + ' · ' : '') + time(m.at) })),
@@ -93,6 +102,8 @@ function drawMessage(m, live) {
 function drawApprovals() {
   const pending = room.log.filter(l => l.status === 'pending');
   el('pending-count').hidden = !pending.length; el('pending-count').textContent = pending.length;
+  if (pending.length && (pending.length > lastPending || lastRoomId !== room.id)) showTab('approvals');
+  lastPending = pending.length; lastRoomId = room.id;
   const box = el('approvals'); box.replaceChildren();
   if (!pending.length) box.append(h('p', { className: 'caption', textContent: 'Nada pendiente.' }));
   for (const p of pending) {
@@ -118,6 +129,10 @@ const TOOLS_INFO = {
   read: 'Codex y Claude pueden leer la carpeta. No pueden modificar nada.',
   write: 'Claude: edita dentro de la carpeta, comandos solo de una lista segura y los que apruebes; borrar, push, instalar y red están bloqueados. Codex: sandbox de Windows sin red, puede escribir en la carpeta (incluso borrar), así que aquí la regla de pedir permiso es de palabra. Usa git para poder deshacer.',
 };
+function drawNetwork() {
+  el('s-network').checked = room.network === true;
+  el('network-info').textContent = (room.network === true ? 'Codex tiene red en esta sala.' : 'Sin red (por defecto).') + (room.tools !== 'write' ? ' Solo tiene efecto con «Leer y editar la carpeta».' : '');
+}
 function drawSettings() {
   if (document.activeElement?.closest('#room-settings')) return; // no pisar lo que estás editando
   el('s-workspace').value = room.workspace; el('s-tools').value = room.tools; el('s-turns').value = room.maxTurns;
@@ -125,6 +140,7 @@ function drawSettings() {
   el('s-allow').value = room.allow.join('\n');
   el('s-sensitive').value = room.sensitive.map(s => s.label + ' | ' + s.pattern).join('\n');
   el('tools-info').textContent = TOOLS_INFO[room.tools];
+  drawNetwork();
   el('profile-info').textContent = room.profile
     ? 'Esta sala usa cuentas propias. Inicia sesión una vez en una terminal: $env:CODEX_HOME="…\\data\\profiles\\' + room.profile + '\\codex"; codex login  y  $env:CLAUDE_CONFIG_DIR="…\\data\\profiles\\' + room.profile + '\\claude"; claude'
     : 'Usa las sesiones de Codex y Claude que tengas iniciadas en Windows.';
@@ -164,6 +180,12 @@ el('room-settings').onsubmit = guard(async e => {
   document.activeElement.blur(); drawSettings(); status('Sala guardada.');
 });
 el('s-tools').onchange = () => { el('tools-info').textContent = TOOLS_INFO[el('s-tools').value]; };
+el('s-network').onchange = async () => {
+  const want = el('s-network').checked;
+  try { room.network = (await api('PATCH', '/api/rooms/' + room.id, { network: want })).network === true; status(room.network ? 'Red activada.' : 'Red desactivada.'); }
+  catch (e) { status(e.message); }
+  drawNetwork();
+};
 el('delete-room').onclick = guard(async () => {
   if (!confirm('¿Borrar la sala «' + room.name + '» y todo su historial? No se puede deshacer.')) return;
   await api('DELETE', '/api/rooms/' + room.id); source?.close(); room = null;
