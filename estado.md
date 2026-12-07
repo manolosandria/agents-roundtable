@@ -8,8 +8,8 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 - Lanzamiento de CLIs: `engines.mjs:42` (`codexArgs`) y `engines.mjs:52` (`claudeArgs`). El nivel de herramientas de cada sala es `none`, `read` o `write`. Las salas nuevas empiezan en `write`.
 - Esfuerzos permitidos: `'', low, medium, high, xhigh` (`engines.mjs:11`). A Codex se le pasa con `-c model_reasoning_effort=` y a Claude con `--effort`.
 - Historial: `data/rooms.json` (`server.mjs:102`). Ignorado por `.gitignore`.
-- Codex: `--sandbox workspace-write` sin red (`engines.mjs:46`). Claude: `SAFE_BASH` + reglas aprobadas, `HARD_DENY` siempre (`engines.mjs:40-41`).
-- La raíz git ya es `mesa-agentes`. Historial limpio: `rooms.json` y el respaldo no aparecen en ningún commit. El autor es el correo personal. Ramas: `acceso-agentes`, `master`. Sin remoto.
+- Codex: `--sandbox workspace-write`; red solo si la sala tiene `network: true` (`engines.mjs:66`). Claude: `SAFE_BASH` + reglas aprobadas, `HARD_DENY` siempre (`engines.mjs:47-48`).
+- La raíz git ya es `mesa-agentes`. Historial limpio: `rooms.json` y el respaldo no aparecen en ningún commit. El autor es el correo personal. Ramas: `acceso-agentes`, `main`. Sin remoto.
 - El código no contiene rutas a `Downloads`.
 
 ## Decisiones tomadas
@@ -24,20 +24,32 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 ## Tareas (en orden)
 1. [x] Sacar `data/rooms*.json` y el respaldo de git y del historial.
 1b. [x] Renombrar `master` → `main` y quitar `_original/` de todo el historial (hecho por la Persona 2026-12-06).
-2a. [ ] Acuse de recibo automático: cuando la app lanza a un agente, escribe en el chat «▶ Codex recibió el turno (HH:MM) — tarea: <1.ª línea del mensaje que lo mencionó>». Cuando termina sin responder, o con error o timeout, escribe «✖ Codex no respondió (motivo)». Lo hace la app, no el modelo, porque `exec`/`-p` solo devuelve texto al final del turno. — Codex
-2b. [ ] `leadingRules`: varias reglas por aprobación + aviso si no se reconoce ninguna. Investigar la aprobación vacía «...» con «No hay orquestador activo». — Codex
-2. [ ] Mostrar modelo y esfuerzo: prompt `desc()` en `orchestrator.mjs:394` (Codex) + fichas en `public/app.js` (Claude).
-4. [ ] `INVOCAR` / `RETIRAR` (contrato abajo). — Codex, revisa Claude.
-6a. [ ] Interruptor de red para Codex (aprobado por la Persona 2026-12-06). — Codex (back) + Claude (interruptor en UI)
-6b. [x] Ampliar `SAFE_BASH` de Claude (aprobado 2026-12-06; hecho por el Orquestador en `engines.mjs:40-42` + test). Activo tras reiniciar la app. Además de lo previsto: `git merge`, `git tag`, `git rev-parse`, `git config --get`, `git rm --cached`.
-2c. [ ] Panel lateral en pestañas (Aprobaciones, Agentes, Sala, Bitácora). — Front cuando exista; si no, Claude.
-3. [ ] Contexto acotado: `estado.md` + últimos N mensajes.
+2a. [x] Acuse de turno «▶ recibió el turno» / «✖ no respondió» (`b92f413`).
+2b. [x] Varias reglas por aprobación y aviso si no se reconoce ninguna (`b92f413`).
+2. [x] Modelo y esfuerzo visibles en prompt y fichas (`b92f413`, `b4783f1`).
+4. [x] `INVOCAR` / `RETIRAR` (`b92f413`). Si la invocación aprobada ya no es válida, `decide()` la marca `denied` con motivo y aviso (`c69f180`). Falta probar `RETIRAR` de verdad.
+6a. [x] Interruptor de red para Codex (`b92f413`, `b4783f1`). La Persona lo tiene activado a propósito. Texto de ayuda según la casilla: hecho por Front, sin commit.
+6b. [x] `SAFE_BASH` ampliado (`ac4c238`) y luego recortado (`2d69a98`, ver abajo).
+2c. [x] Panel en pestañas (`b4783f1`).
+7. [x] Adjuntos: subir, servir, citar en el prompt, `-i` en Codex y `--add-dir` en Claude (`89d35f2`, `46332e9`). `upload()` rechaza con 404 nombres que salen de `uploads/<sala>` y el prompt usa la ruta recalculada (`443dbbf`).
+8. [x] Compresión y reinicio de historial (`c185467`) con botones y marca de resumen en el chat (`b90b448`).
+9. [x] Todos los agentes mencionados reciben turno, en orden; un `[CONSENSO]` del primero no corta a los demás (`b90b448`).
+10. [x] Seguridad Claude (aprobado por la Persona 2026-12-06, `2d69a98`, `bae765c`): fuera `node:*` y `npm run:*`, solo `node --test`, `node --check`, `npm test`; `HARD_DENY` añade `git branch -D/--delete`, `stash drop/clear`, `worktree remove`, `tag -d`, `switch --discard-changes`. Bloqueo absoluto de `data/profiles/**`, `data/archive/**` y `data/*.json` (Read/Edit/Write) y de escritura en `data/uploads/**`, en modos `read` y `write`, sin excepción por aprobación. Regla en formato `//c/...` (más `//C:/...`). **Comprobado con un agente Claude real**: `rooms.json` y `profiles` denegados, adjunto legible.
+3. [ ] Contexto acotado: `estado.md` + últimos N mensajes (en parte cubierto por la compresión).
 5. [ ] Worktrees por implementador.
+
+## Pendientes
+- Fusionar `acceso-agentes` en `main` (merge local; espera a la Persona).
+- Probar `RETIRAR` con un agente real.
+- Codex puede leer todo el disco (incluido `data/profiles`) y tiene red: podría sacar datos. Mitigación: quitarle la red cuando no la necesite; aislarlo exige otro perfil de sandbox.
+- Un agente Claude puede leer adjuntos de otras salas (`data/uploads` legible). Cerrarlo requiere mover `uploads` fuera de `data/`.
+- Con compresión automática, el chat no atenúa lo resumido hasta recargar.
+- `rooms.json` crece sin límite hasta «Reiniciar historial».
 
 ## Dueños de archivos
 - Codex: `orchestrator.mjs`, `engines.mjs`, `server.mjs`, `test/`.
-- Claude (mientras no exista Front): `public/`.
-- Orquestador: `estado.md`.
+- Front: `public/`. Claude: revisión y documentación.
+- Orquestador: `estado.md` y commits (el sandbox de Codex no puede escribir en `.git`).
 - Contrato: cada agente en el JSON de la sala ya trae `engine`, `model` y `effort`; vacío = "por defecto". Si el back añade un campo nuevo, avisa en la mesa antes.
 - Sin commits hasta que el Orquestador los pida; rama `acceso-agentes`.
 
@@ -53,9 +65,9 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 - La app escribe un mensaje de sistema con el resultado: «Invocado Front (Claude, claude-sonnet-5-5, medium)» o el motivo del rechazo.
 - Tests: autor no orquestador → ignorado; modelo fuera de catálogo → rechazado; Opus → aprobación pendiente; retirar → inactivo.
 
-## Contrato tarea 6 — permisos (6a aprobada, 6b hecha)
+## Contrato tarea 6 — permisos (hecho)
 - Red Codex: campo de sala `network: false` por defecto. Si `true`, `codexArgs` añade `-c sandbox_workspace_write.network_access=true`. Solo se activa desde la UI o tras aprobar «Salir a internet».
-- Claude: añadir a `SAFE_BASH` comandos locales y reversibles: `git add`, `git commit`, `git branch`, `git switch`, `git worktree`, `git stash`, `node`, `npm run`. `HARD_DENY` (push, reset, clean, rm, install, curl…) no cambia.
+- Claude: `SAFE_BASH` con git local y reversible + `npm test`, `node --test`, `node --check`. `node:*` y `npm run:*` se quitaron (`2d69a98`) porque permitían ejecutar código arbitrario y saltarse `HARD_DENY`.
 
 ## Mensajes recuperados del respaldo (perdidos al mover la carpeta)
 Solo hubo un intercambio intermedio sobre el orden de los pasos: hacer el respaldo antes de cerrar la app (Codex señaló que lo visible podía estar solo en memoria). No hubo ninguna decisión nueva.

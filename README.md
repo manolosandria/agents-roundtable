@@ -28,7 +28,9 @@ Puedes escribir a media discusión y tu mensaje se incorpora. *Una vuelta* hace 
 **Herramientas por sala** (requiere carpeta de proyecto):
 - *Ninguna*: solo conversación, en una carpeta temporal.
 - *Leer*: ambos pueden leer la carpeta.
-- *Leer y editar*: Claude edita dentro de la carpeta y solo corre los comandos de una lista segura (`git status/diff/log`, `npm test`…) más los que apruebes. Borrar, push, instalar, red y web están bloqueados a nivel CLI. Codex usa el sandbox de Windows en `workspace-write`, sin red, y **puede escribir y borrar dentro de la carpeta**: ahí pedir permiso es de palabra. Usa git en la carpeta para poder deshacer.
+- *Leer y editar*: Claude edita dentro de la carpeta y solo corre los comandos de una lista segura (git local, `npm test`, `node --test`, `node --check`…) más los que apruebes. Borrar, push, instalar, red, web y los git que destruyen trabajo (`branch -D`, `stash drop/clear`, `worktree remove`…) están bloqueados a nivel CLI. Codex usa el sandbox de Windows en `workspace-write` y **puede escribir y borrar dentro de la carpeta**: ahí pedir permiso es de palabra. Su red depende de la casilla «Dar red a Codex» de cada sala (apagada por defecto). Usa git en la carpeta para poder deshacer.
+
+**Datos de la app.** En los modos *Leer* y *Leer y editar*, los agentes Claude no pueden leer ni modificar `data/profiles`, `data/archive` ni `data/*.json`, y los adjuntos de `data/uploads` son de solo lectura; ninguna aprobación lo levanta. Codex no tiene ese bloqueo: su sandbox puede leer todo el disco.
 
 **Aprobaciones.** Un agente pide permiso escribiendo `[APROBAR: …]`. Si el texto coincide con la lista sensible de la sala, decides **tú**, sin excepción. La comparación es con regex, no la hace un modelo. Por defecto la lista cubre borrar, git push/publicar, instalar, dinero, internet, fuera del proyecto, credenciales y mensajes externos. Lo demás lo decide el orquestador (APROBADO / RECHAZADO / ESCALAR). Si la solicitud empieza con una regla de Claude como `Bash(npm run build:*)`, al aprobarla queda permitida en la sala. Todo queda en la **bitácora**.
 

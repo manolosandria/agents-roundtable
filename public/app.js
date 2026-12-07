@@ -139,13 +139,15 @@ function drawApprovals() {
   }
   if (!room.log.length) log.append(h('p', { className: 'caption', textContent: 'Sin decisiones todavía.' }));
 }
-const TOOLS_INFO = {
+const TOOLS_TEXT = {
   none: 'Los agentes solo conversan. Corren en una carpeta temporal vacía.',
   read: 'Codex y Claude pueden leer la carpeta. No pueden modificar nada.',
-  write: 'Claude: edita dentro de la carpeta, comandos solo de una lista segura y los que apruebes; borrar, push, instalar y red están bloqueados. Codex: sandbox de Windows sin red, puede escribir en la carpeta (incluso borrar), así que aquí la regla de pedir permiso es de palabra. Usa git para poder deshacer.',
+  write: net => 'Claude: edita dentro de la carpeta, comandos solo de una lista segura y los que apruebes; borrar, push, instalar y red están bloqueados. Codex: sandbox de Windows ' + (net ? 'con red (puede salir a internet)' : 'sin red') + ', puede escribir en la carpeta (incluso borrar), así que aquí la regla de pedir permiso es de palabra. Usa git para poder deshacer.',
 };
+function toolsInfo(tools, net = room.network === true) { const t = TOOLS_TEXT[tools]; return typeof t === 'function' ? t(net) : t; }
 function drawNetwork() {
   el('s-network').checked = room.network === true;
+  el('tools-info').textContent = toolsInfo(el('s-tools').value);
   el('network-info').textContent = (room.network === true ? 'Codex tiene red en esta sala.' : 'Sin red (por defecto).') + (room.tools !== 'write' ? ' Solo tiene efecto con «Leer y editar la carpeta».' : '');
 }
 function drawSettings() {
@@ -154,7 +156,7 @@ function drawSettings() {
   el('s-profile').value = room.profile; el('s-notify').checked = room.notify;
   el('s-allow').value = room.allow.join('\n');
   el('s-sensitive').value = room.sensitive.map(s => s.label + ' | ' + s.pattern).join('\n');
-  el('tools-info').textContent = TOOLS_INFO[room.tools];
+  el('tools-info').textContent = toolsInfo(room.tools);
   drawNetwork();
   el('profile-info').textContent = room.profile
     ? 'Esta sala usa cuentas propias. Inicia sesión una vez en una terminal: $env:CODEX_HOME="…\\data\\profiles\\' + room.profile + '\\codex"; codex login  y  $env:CLAUDE_CONFIG_DIR="…\\data\\profiles\\' + room.profile + '\\claude"; claude'
@@ -263,9 +265,10 @@ el('room-settings').onsubmit = guard(async e => {
   }), messages: room.messages };
   document.activeElement.blur(); drawSettings(); status('Sala guardada.');
 });
-el('s-tools').onchange = () => { el('tools-info').textContent = TOOLS_INFO[el('s-tools').value]; };
+el('s-tools').onchange = () => { el('tools-info').textContent = toolsInfo(el('s-tools').value, el('s-network').checked); };
 el('s-network').onchange = async () => {
   const want = el('s-network').checked;
+  el('tools-info').textContent = toolsInfo(el('s-tools').value, want);
   try { room.network = (await api('PATCH', '/api/rooms/' + room.id, { network: want })).network === true; status(room.network ? 'Red activada.' : 'Red desactivada.'); }
   catch (e) { status(e.message); }
   drawNetwork();
