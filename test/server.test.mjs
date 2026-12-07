@@ -83,6 +83,21 @@ test('sin orquestador, una pregunta a @Persona detiene y notifica', async t => {
   assert.equal(notes.length, 1);
 });
 
+test('mencionar a @Persona y repartir a otros agentes no detiene la mesa', async t => {
+  const notes = [];
+  const store = new Store(null, { notify: (a, b) => notes.push(a + b) });
+  const r = store.createRoom({ preset: false });
+  store.addAgent(r.id, { name: 'Jefe', engine: 'claude', role: 'orchestrator' });
+  store.addAgent(r.id, { name: 'Obrero', engine: 'codex' });
+  const said = [];
+  store.reply = async (room, agent) => { said.push(agent.name); return agent.name === 'Jefe' && said.length === 1 ? '@Persona listo. @Obrero, empieza.' : '[CONSENSO]'; };
+  store.post(r.id, { text: 'trabajen' });
+  await wait(store, r.id);
+  assert.deepEqual(said.slice(0, 2), ['Jefe', 'Obrero']);
+  assert.ok(!r.messages.some(m => /te hizo una pregunta/.test(m.text || '')));
+  assert.equal(notes.length >= 1, true);
+});
+
 test('detección de eco y [PASO] de todos', async t => {
   const store = new Store(null);
   const r = store.createRoom({ preset: false });

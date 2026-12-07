@@ -284,6 +284,11 @@ export class Store {
       if (ASK_PERSON.test(text)) {
         // Las dudas pasan primero por el orquestador; solo él (o una sala sin orquestador) te interrumpe.
         if (orch && orch.id !== agent.id) { run.queue.unshift(orch.id); continue; }
+        // Si además reparte trabajo a otros agentes, avisa a la Persona sin parar la mesa.
+        if (run.mode !== 'once' && mentions(text, active).some(a => a.id !== agent.id)) {
+          this.notify(r, r.name + ': ' + agent.name + ' te menciona', 'La mesa sigue trabajando; responde cuando puedas.');
+          continue;
+        }
         end(agent.name + ' te hizo una pregunta. La mesa espera tu respuesta.', agent.name + ' te pregunta'); break;
       }
       if (run.mode === 'once') continue;
