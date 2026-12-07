@@ -36,16 +36,21 @@ export async function codexDefaults() {
 export const TOOL_LEVELS = ['none', 'read', 'write'];
 // Reglas de permiso al estilo Claude Code: Herramienta o Herramienta(patrón). Sin caracteres que cmd.exe interprete.
 export const RULE = /^[A-Za-z]{2,20}(\([A-Za-z0-9 _.:*\/\\=,@+\-]{1,120}\))?$/;
+export const CATALOG = {
+  codex: { 'gpt-6.1-sol': ['low', 'medium', 'high'] },
+  claude: { 'claude-sonnet-5-5': ['low', 'medium', 'high'], 'claude-opus-5-5': ['low', 'medium', 'high'] },
+};
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 // Tarea 6b (aprobada por la persona): git local y reversible + node/npm run sin pedir permiso.
 // Push, reset, clean, checkout, borrar, instalar y red siguen en HARD_DENY.
 export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(git switch:*)', 'Bash(git worktree:*)', 'Bash(git stash:*)', 'Bash(git merge:*)', 'Bash(git tag:*)', 'Bash(git rev-parse:*)', 'Bash(git config --get:*)', 'Bash(git rm --cached:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(node:*)', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(node --test:*)'];
 export const HARD_DENY = ['Bash(rm:*)', 'Bash(del:*)', 'Bash(rmdir:*)', 'Bash(Remove-Item:*)', 'Bash(git push:*)', 'Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git checkout:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(winget:*)', 'WebFetch', 'WebSearch'];
-export function codexArgs({ model, effort, tools, winSandbox, workspace = '' }) {
+export function codexArgs({ model, effort, tools, winSandbox, workspace = '', network = false }) {
   return ['-a', 'never',
     ...(tools === 'none' ? ['-c', 'features.shell_tool=false'] : []),
     '-c', "web_search='disabled'", '-c', 'features.apps=false', '-c', 'features.plugins=false',
     'exec', ...(workspace ? ['-C', workspace] : []), '--ignore-user-config', '--sandbox', tools === 'write' ? 'workspace-write' : 'read-only', '--ephemeral', '--skip-git-repo-check',
+    ...(tools === 'write' && network === true ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []),
     ...(winSandbox && /^[a-z_-]{1,20}$/.test(winSandbox) ? ['-c', 'windows.sandbox=' + winSandbox] : []),
@@ -90,7 +95,7 @@ export function parseReply(engine, stdout) {
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], profile = null, signal, timeoutMs = 120000 }) {
+export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, profile = null, signal, timeoutMs = 120000 }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   try {
     if (signal.aborted) throw fail(499, 'Turno cancelado.');
@@ -98,7 +103,7 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], p
     const mcpFile = join(dir, 'no-mcp.json');
     if (agent.engine === 'claude') await writeFile(mcpFile, '{"mcpServers":{}}');
     if (workspace && !WORKSPACE_PATH.test(workspace)) throw fail(400, 'Carpeta del proyecto inválida.');
-    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, workspace: workspace || '' };
+    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '' };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
     const args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
     const win = process.platform === 'win32';

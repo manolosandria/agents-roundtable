@@ -4,9 +4,115 @@ import { once } from 'node:events';
 import http from 'node:http';
 import { createApp } from '../server.mjs';
 import { parseReply, codexArgs, claudeArgs, SAFE_BASH } from '../engines.mjs';
-import { Store, buildPrompt, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity } from '../orchestrator.mjs';
+import { Store, buildPrompt, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
+
+test('acuse visible antes de responder y aviso de respuesta vacía o error', async () => {
+  const store = new Store(null), r = store.createRoom({});
+  for (const outcome of ['', Error('timeout')]) {
+    store.reply = async () => {
+      assert.match(r.messages.at(-1).text, /▶ Codex recibió el turno/);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    };
+    store.post(r.id, { text: '@Codex trabaja', mode: 'once' });
+    await wait(store, r.id);
+    assert.match(r.messages.at(-1).text, /✖ Codex no respondió \((respuesta vacía|timeout)\)/);
+  }
+});
+
+test('reglas iniciales múltiples y bloqueos que solo ceden con aprobación explícita', async () => {
+  assert.deepEqual(leadingRules('Bash(git add:*) para preparar'), ['Bash(git add:*)']);
+  const request = 'Bash(git add:*), Bash(git commit:*) y Bash(npm run build:*) para compilar';
+  assert.deepEqual(leadingRules(request), ['Bash(git add:*)', 'Bash(git commit:*)', 'Bash(npm run build:*)']);
+  assert.deepEqual(leadingRules('Bash(git add:*) Bash(node:*)'), ['Bash(git add:*)', 'Bash(node:*)']);
+  assert.deepEqual(leadingRules('compilar el proyecto'), []);
+  assert.deepEqual(leadingRules('Bash(git add:* & calc)'), []);
+  const store = new Store(null), r = store.createRoom({});
+  const entry = store.addLog(r, { request, status: 'pending', agentId: r.agents[1].id });
+  store.decide(r, entry, true, 'Persona');
+  assert.deepEqual(entry.grantedRules, leadingRules(request));
+  const args = claudeArgs({ tools: 'write', allow: r.allow }, 'f.json');
+  assert.ok(args.slice(args.indexOf('--disallowedTools')).includes('Bash(git push:*)'));
+  store.decide(r, { request: 'Bash(git push:*)' }, false, 'Persona');
+  assert.ok(!r.allow.includes('Bash(git push:*)'));
+  store.decide(r, { request: 'Bash(git push:*)' }, true, 'Persona');
+  assert.ok(!claudeArgs({ tools: 'write', allow: r.allow }, 'f.json').slice(args.indexOf('--disallowedTools')).includes('Bash(git push:*)'));
+});
+
+test('aprobación de ejemplo y menciones citadas no controlan la mesa', async () => {
+  const store = new Store(null), r = store.createRoom({});
+  store.reply = async () => 'Ejemplo: `[APROBAR: ...]`, "@Persona", `@Persona`, «@Persona». [CONSENSO]';
+  store.post(r.id, { text: 'trabaja' }); await wait(store, r.id);
+  assert.equal(r.log.length, 0);
+  assert.ok(!r.messages.some(m => /te hizo una pregunta/.test(m.text)));
+  assert.match(r.messages.at(-1).text, /marcó consenso/);
+  const run = { controller: new AbortController(), queue: [] };
+  await store.requestApproval(r, run, r.agents[0], '...');
+  assert.equal(r.log.length, 0);
+  await store.requestApproval(r, run, r.agents[0], 'para compilar Bash(inválido & calc)');
+  assert.ok(r.messages.some(m => /no se reconoció ninguna regla/.test(m.text)));
+});
+
+test('INVOCAR solo acepta directivas del orquestador y valida catálogo', () => {
+  const store = new Store(null), r = store.createRoom({}), run = { queue: [] };
+  const orch = r.agents[0], member = r.agents[1];
+  const cmd = '[INVOCAR nombre=Front rol="Solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]';
+  store.agentCommands(r, run, member, cmd);
+  store.agentCommands(r, run, { id: 'human', role: 'orchestrator' }, cmd);
+  store.agentCommands(r, run, orch, 'Ejemplo: ' + cmd);
+  store.agentCommands(r, run, orch, '```\n' + cmd + '\n```');
+  assert.equal(r.agents.length, 3);
+  store.agentCommands(r, run, orch, cmd.replace('claude-sonnet-5-5', 'modelo-inventado'));
+  assert.equal(r.agents.length, 3);
+  assert.match(r.messages.at(-1).text, /fuera del catálogo/);
+  store.agentCommands(r, run, orch, cmd);
+  const front = r.agents.find(a => a.name === 'Front');
+  assert.equal(front.persona, 'Solo public/');
+  assert.ok(run.queue.includes(front.id));
+  store.agentCommands(r, run, orch, '[RETIRAR nombre=Front]');
+  assert.equal(front.active, false);
+  store.agentCommands(r, run, orch, cmd);
+  assert.equal(front.active, true);
+  assert.equal(r.agents.length, 4, 'reactiva sin duplicar registros');
+});
+
+test('Opus, high y cuarto miembro esperan aprobación humana; denegar no crea agentes', async () => {
+  for (const variant of ['opus', 'high', 'extra']) {
+    const store = new Store(null), r = store.createRoom({}), run = { queue: [] };
+    if (variant === 'extra') store.addAgent(r.id, { name: 'Tercero', engine: 'codex' });
+    const before = r.agents.length;
+    const cmd = '[INVOCAR nombre=Nuevo rol="Revisar" cli=claude modelo=' + (variant === 'opus' ? 'claude-opus-5-5' : 'claude-sonnet-5-5') + ' esfuerzo=' + (variant === 'high' ? 'high' : 'medium') + ']';
+    assert.equal(store.agentCommands(r, run, r.agents[0], cmd), true);
+    assert.equal(r.agents.length, before);
+    const entry = r.log.at(-1);
+    assert.equal(entry.status, 'pending');
+    store.decide(r, entry, variant !== 'high', 'Persona');
+    assert.equal(r.agents.length, before + (variant !== 'high' ? 1 : 0));
+  }
+});
+
+test('red apagada por defecto, API booleana y aprobación humana explícita', async t => {
+  const { store, call } = await serve(t);
+  const r = store.createRoom({});
+  assert.equal(r.network, false);
+  const path = '/api/rooms/' + r.id;
+  assert.equal((await call('PATCH', path, { network: 'true' })).status, 400);
+  assert.equal((await (await call('PATCH', path, { network: true })).json()).network, true);
+  assert.match(buildPrompt({ ...r, workspace: 'C:\\proyecto' }, r.agents[0]), /con red habilitada/);
+  await call('PATCH', path, { network: false });
+  store.decide(r, { request: 'Salir a internet' }, false, 'Persona');
+  assert.equal(r.network, false);
+  store.decide(r, { request: 'Salir a internet' }, true, 'Orquestador');
+  assert.equal(r.network, false);
+  store.decide(r, { request: 'Salir a internet' }, true, 'Persona');
+  assert.equal(r.network, true);
+  const flag = 'sandbox_workspace_write.network_access=true';
+  assert.ok(codexArgs({ tools: 'write', network: true }).includes(flag));
+  for (const tools of ['none', 'read', 'write']) assert.ok(!codexArgs({ tools }).includes(flag));
+  assert.ok(!codexArgs({ tools: 'read', network: true }).includes(flag));
+});
 
 async function serve(t, options = {}) {
   const trial = http.createServer().listen(0, '127.0.0.1'); await once(trial, 'listening');
@@ -171,6 +277,8 @@ test('prompt con identidad, entorno y reglas', () => {
   const codex = r.agents.find(a => a.engine === 'codex');
   const p = buildPrompt(r, codex);
   assert.match(p, /modelo gpt-6\.1-sol/); assert.match(p, /ORQUESTADOR/); assert.match(p, /\[APROBAR:/); assert.match(p, /carpeta temporal/);
+  assert.match(p, /Codex \(Codex, modelo gpt-6\.1-sol, esfuerzo medium\)/);
+  assert.match(p, /Claude \(Claude, modelo por defecto, esfuerzo por defecto\)/);
   assert.deepEqual(mentions('hola @codex y @CLAUDE', r.agents).map(a => a.name), ['Codex', 'Claude']);
   assert.deepEqual(sensitiveMatches(DEFAULT_SENSITIVE, 'hacer git push a main'), ['git push / publicar']);
   assert.deepEqual(sensitiveMatches(DEFAULT_SENSITIVE, 'Bash(npm run build:*)'), []);

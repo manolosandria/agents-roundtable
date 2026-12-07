@@ -2,7 +2,7 @@
 import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, WORKSPACE_PATH, invokeCLI, demoReply } from './engines.mjs';
+import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply } from './engines.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const NAME = /^[\p{L}\p{N}_-]{1,24}$/u;
@@ -11,7 +11,7 @@ const CONTEXT_CHARS = 48000;           // historial que viaja a cada agente
 const MAX_ROOM_MESSAGES = 1000, MAX_LOG = 300;
 export const LIMITS = { maxTurns: [1, 30], maxAgents: 8 };
 const PASS = /^\s*\[PASO\]\s*$/i, CONSENSUS = /\[CONSENSO\]/i;
-const APPROVAL = /\[APROBAR:\s*([^\]\n]{1,300})\]/i;
+const APPROVAL = /\[APROBAR:\s*([^\]\n]{1,2000})\]/i;
 const ASK_PERSON = /@(persona|t[uú]|humano)(?![\p{L}\p{N}_-])/iu;
 
 // Lo que SIEMPRE pasa por la persona. Se compara con texto (no lo decide un modelo) y es editable por sala.
@@ -43,10 +43,19 @@ export function mentions(text, agents) {
   return found;
 }
 // "Bash(npm run build:*) — para compilar" -> "Bash(npm run build:*)"
-export function leadingRule(text) {
-  const m = text.trim().match(/^((?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch|NotebookEdit)(?:\([^()]{1,120}\))?)(?=$|\s)/);
-  return m && RULE.test(m[1]) ? m[1] : null;
+export function leadingRules(text) {
+  const rules = [];
+  let rest = text.trim();
+  while (rest) {
+    const m = rest.match(/^((?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch|NotebookEdit)(?:\([^()]{1,120}\))?)(?=$|[\s,])/);
+    if (!m || !RULE.test(m[1])) break;
+    if (!rules.includes(m[1])) rules.push(m[1]);
+    rest = rest.slice(m[0].length).replace(/^(?:\s*,\s*|\s+y\s+|\s+)/, '');
+  }
+  return rules;
 }
+// Las citas y ejemplos de código no son instrucciones de control de la sala.
+export const controlText = text => text.replace(/```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|«[^»]*»|“[^”]*”/g, '');
 export function sensitiveMatches(list, text) {
   const out = [];
   for (const s of list) { try { if (new RegExp(s.pattern, 'iu').test(text)) out.push(s.label); } catch {} }
@@ -102,7 +111,7 @@ export class Store {
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
   }
   async flush() { while (this.saving) await this.saving; }
-  blank() { return { workspace: '', tools: 'write', maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [] }; }
+  blank() { return { workspace: '', tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [] }; }
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
   effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
@@ -127,6 +136,10 @@ export class Store {
     if ('maxTurns' in input) { const n = Number(input.maxTurns); if (!Number.isInteger(n) || n < LIMITS.maxTurns[0] || n > LIMITS.maxTurns[1]) throw fail(400, 'Turnos máximos: 1 a 30.'); r.maxTurns = n; }
     if ('tools' in input) { if (!TOOL_LEVELS.includes(input.tools)) throw fail(400, 'Herramientas inválidas.'); r.tools = input.tools; }
     if ('notify' in input) r.notify = !!input.notify;
+    if ('network' in input) {
+      if (typeof input.network !== 'boolean') throw fail(400, 'Red debe ser true o false.');
+      r.network = input.network;
+    }
     if ('profile' in input) { const p = String(input.profile ?? '').trim().toLowerCase(); if (p && !PROFILE.test(p)) throw fail(400, 'Perfil inválido (a-z, 0-9, _ o -).'); r.profile = p; }
     if ('allow' in input) {
       if (!Array.isArray(input.allow) || input.allow.length > 50 || !input.allow.every(x => typeof x === 'string' && RULE.test(x))) throw fail(400, 'Reglas permitidas inválidas.');
@@ -258,10 +271,15 @@ export class Store {
       if (!agent) { if (run.mode === 'once') this.notify(r, r.name + ': respondieron', 'Los agentes ya respondieron.'); break; }
       this.setStatus(r, agent.name + ' está pensando… (turno ' + (run.turns + 1) + '/' + max() + ')');
       let text;
-      try { text = await this.reply(r, agent, buildPrompt(this.effective(r), agent), signal); }
+      const task = (last?.text || '').split(/\r?\n/).find(line => line.includes('@' + agent.name)) || last?.text?.split(/\r?\n/)[0] || 'Continuar la sala';
+      this.push(r, { role: 'system', kind: 'turn', text: '▶ ' + agent.name + ' recibió el turno (' + new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) + ') — tarea: ' + task.slice(0, 240) });
+      try {
+        text = await this.reply(r, agent, buildPrompt(this.effective(r), agent), signal);
+        if (typeof text !== 'string' || !text.trim()) throw Error('respuesta vacía');
+      }
       catch (e) {
+        this.push(r, { role: 'system', kind: 'turn', text: '✖ ' + agent.name + ' no respondió (' + e.message + ')' });
         if (signal.aborted) break;
-        this.push(r, { role: 'system', text: agent.name + ': ' + e.message });
         run.turns++; run.passes++; continue;
       }
       if (signal.aborted) break;
@@ -278,10 +296,13 @@ export class Store {
       const echo = r.messages.filter(m => m.role === 'agent' && m.kind !== 'pass').slice(-3).some(p => similarity(p.text, text) > 0.8);
       this.push(r, { ...base, text });
 
-      const req = text.match(APPROVAL);
+      if (this.agentCommands(r, run, agent, text)) break;
+
+      const controls = controlText(text);
+      const req = controls.match(APPROVAL);
       if (req) { if (await this.requestApproval(r, run, agent, req[1].trim()) === 'wait') break; continue; }
       const orch = active.find(a => a.role === 'orchestrator');
-      if (ASK_PERSON.test(text)) {
+      if (ASK_PERSON.test(controls)) {
         // Las dudas pasan primero por el orquestador; solo él (o una sala sin orquestador) te interrumpe.
         if (orch && orch.id !== agent.id) { run.queue.unshift(orch.id); continue; }
         // Si además reparte trabajo a otros agentes, avisa a la Persona sin parar la mesa.
@@ -299,7 +320,62 @@ export class Store {
   }
 
   // --- aprobaciones -------------------------------------------------------
+  invocation(r, spec, approved = false) {
+    if (!Object.hasOwn(ENGINES, spec.cli) || !Object.hasOwn(CATALOG[spec.cli] || {}, spec.modelo) || !CATALOG[spec.cli][spec.modelo].includes(spec.esfuerzo)) throw fail(400, 'Modelo, motor o esfuerzo fuera del catálogo.');
+    if (!SAFE_TOKEN.test(spec.nombre) || !NAME.test(spec.nombre) || /^(persona|t[uú]|humano|todos|all)$/i.test(spec.nombre)) throw fail(400, 'Nombre de agente inválido.');
+    if (typeof spec.rol !== 'string' || !spec.rol.trim() || spec.rol.length > 1500) throw fail(400, 'Rol inválido.');
+    const existing = r.agents.find(a => a.name.toLowerCase() === spec.nombre.toLowerCase());
+    if (existing?.active) throw fail(409, 'Ya existe un agente activo con ese nombre.');
+    if (!existing && r.agents.length >= LIMITS.maxAgents) throw fail(400, 'Se alcanzó el máximo de agentes de la sala.');
+    const needsApproval = spec.modelo === 'claude-opus-5-5' || spec.esfuerzo === 'high' || r.agents.filter(a => a.active && a.role !== 'orchestrator').length >= 3;
+    if (needsApproval && !approved) return null;
+    const input = { name: spec.nombre, engine: spec.cli, model: spec.modelo, effort: spec.esfuerzo, persona: spec.rol, role: 'member', active: true };
+    const a = existing ? this.updateAgent(r.id, existing.id, input) : this.addAgent(r.id, input);
+    this.push(r, { role: 'system', text: 'Invocado ' + a.name + ' (' + ENGINES[a.engine] + ', ' + a.model + ', ' + a.effort + ')' });
+    return a;
+  }
+  agentCommands(r, run, agent, text) {
+    if (!r.agents.some(a => a.id === agent.id && a.active && a.role === 'orchestrator')) return false;
+    let fenced = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s*(?:```|~~~)/.test(line)) { fenced = !fenced; continue; }
+      if (fenced) continue;
+      const command = line.trim().match(/^\[(INVOCAR|RETIRAR)\s+(.+)\]$/);
+      if (!command) continue;
+      try {
+        const spec = {}; let rest = command[2];
+        while (rest) {
+          const field = rest.match(/^(nombre|rol|cli|modelo|esfuerzo)=(?:"([^"\r\n]*)"|([^\s"\[\]]+))(?:\s+|$)/);
+          if (!field || Object.hasOwn(spec, field[1])) throw fail(400, 'Sintaxis de invocación inválida.');
+          spec[field[1]] = field[2] ?? field[3]; rest = rest.slice(field[0].length);
+        }
+        if (command[1] === 'RETIRAR') {
+          if (Object.keys(spec).length !== 1 || !spec.nombre) throw fail(400, 'RETIRAR necesita solo nombre.');
+          const target = r.agents.find(a => a.active && a.name.toLowerCase() === spec.nombre.toLowerCase());
+          if (!target || target.role === 'orchestrator') throw fail(400, 'No se puede retirar ese agente.');
+          this.updateAgent(r.id, target.id, { active: false });
+          this.push(r, { role: 'system', text: 'Retirado ' + target.name + '.' });
+          continue;
+        }
+        if (Object.keys(spec).length !== 5) throw fail(400, 'INVOCAR necesita nombre, rol, cli, modelo y esfuerzo.');
+        const a = this.invocation(r, spec);
+        if (a) { run.queue.push(a.id); continue; }
+        const entry = this.addLog(r, { agentId: agent.id, agentName: agent.name, request: 'Invocar ' + spec.nombre + ' (' + spec.cli + ', ' + spec.modelo + ', ' + spec.esfuerzo + ')', sensitive: ['Ampliar agentes o capacidad'], status: 'pending', decidedBy: null, reason: 'Requiere aprobación de la Persona.', action: { type: 'invoke', spec } });
+        this.push(r, { role: 'system', kind: 'approval', approvalId: entry.id, text: entry.request + '. Decide en el panel de aprobaciones.' });
+        this.notify(r, r.name + ': aprobación pendiente', entry.request);
+        return true;
+      } catch (e) { this.push(r, { role: 'system', text: 'Comando rechazado: ' + e.message }); }
+    }
+    return false;
+  }
   async requestApproval(r, run, agent, request) {
+    if (!request.trim() || /^[.\s…]+$/.test(request)) {
+      this.push(r, { role: 'system', text: 'Solicitud de aprobación vacía o de ejemplo: no se creó ninguna aprobación. Escribe una acción concreta.' });
+      return 'continue';
+    }
+    if (/\b(?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch|NotebookEdit)\(/.test(request) && !leadingRules(request).length) {
+      this.push(r, { role: 'system', kind: 'approval', text: 'Aviso: no se reconoció ninguna regla de herramientas en esta solicitud. Aprobarla no añadirá permisos; escribe las reglas válidas al inicio.' });
+    }
     const sensitive = sensitiveMatches(r.sensitive, request);
     const orch = r.agents.find(a => a.active && a.role === 'orchestrator' && a.id !== agent.id);
     // Misma solicitud ya decidida en la última hora: no volver a preguntar (evita bucles de "¿me dejas?").
@@ -336,9 +412,16 @@ export class Store {
     return 'continue';
   }
   decide(r, entry, approve, by, reason = '') {
+    if (approve && entry.action?.type === 'invoke') {
+      const a = this.invocation(r, entry.action.spec, true);
+      entry.invokedAgentId = a.id;
+    }
     entry.status = approve ? 'approved' : 'denied'; entry.decidedBy = by; entry.decidedAt = Date.now(); if (reason) entry.reason = reason;
-    const rule = leadingRule(entry.request);
-    if (approve && rule && !r.allow.includes(rule)) { r.allow.push(rule); entry.grantedRule = rule; }
+    entry.grantedRules = [];
+    if (approve && by === 'Persona' && /^salir a internet[.!]?$/i.test(entry.request.trim())) r.network = true;
+    if (approve) for (const rule of leadingRules(entry.request)) {
+      if (!r.allow.includes(rule)) { r.allow.push(rule); entry.grantedRules.push(rule); }
+    }
     this.changed(r);
   }
   decideByPerson(roomId, approvalId, { approve, note = '' }) {
@@ -347,9 +430,9 @@ export class Store {
     if (entry.status !== 'pending') throw fail(409, 'Esa solicitud ya se decidió.');
     note = String(note ?? '').slice(0, 1000).trim();
     this.decide(r, entry, !!approve, 'Persona', note);
-    this.push(r, { role: 'human', name: 'Tú', text: (approve ? 'Aprobado' : 'Rechazado') + ': «' + entry.request + '».' + (entry.grantedRule ? ' Regla añadida: ' + entry.grantedRule + '.' : '') + (note ? ' ' + note : '') });
+    this.push(r, { role: 'human', name: 'Tú', text: (approve ? 'Aprobado' : 'Rechazado') + ': «' + entry.request + '».' + (entry.grantedRules.length ? ' Reglas añadidas: ' + entry.grantedRules.join(', ') + '.' : '') + (note ? ' ' + note : '') });
     const a = r.agents.find(x => x.id === entry.agentId && x.active);
-    this.kick(r, 'discuss', a ? [a.id] : []);
+    this.kick(r, 'discuss', [...(entry.invokedAgentId ? [entry.invokedAgentId] : []), ...(a ? [a.id] : [])]);
     return entry;
   }
 
@@ -363,7 +446,7 @@ export class Store {
       if (signal.aborted) throw fail(499, 'Cancelado.');
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await invokeCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
+      return await invokeCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
     } finally { release(); }
   }
   profileDirs(r) {
@@ -391,17 +474,18 @@ function envText(r) {
   return tools === 'none'
     ? 'No tienes herramientas ni acceso a archivos en esta sala: solo conversación.' + (r.workspace ? ' Tu directorio de trabajo es ' + r.workspace + ', pero las herramientas están desactivadas.' : ' Tu directorio de trabajo es una carpeta temporal vacía que cambia en cada turno.')
     : tools === 'read' ? where + 'Es tu directorio de trabajo y puedes LEER archivos (solo lectura).'
-    : where + 'Es tu directorio de trabajo: puedes leer, editar y crear archivos dentro de ella y correr comandos locales. Codex corre en un sandbox sin red; Claude solo tiene comandos de una lista segura más los aprobados.' + (r.allow.length ? ' Reglas ya aprobadas: ' + r.allow.join(', ') + '.' : '');
+    : where + 'Es tu directorio de trabajo: puedes leer, editar y crear archivos dentro de ella y correr comandos locales. Codex corre en un sandbox ' + (r.network === true ? 'con red habilitada' : 'sin red') + '; Claude solo tiene comandos de una lista segura más los aprobados.' + (r.allow.length ? ' Reglas ya aprobadas: ' + r.allow.join(', ') + '.' : '');
 }
 export function buildPrompt(r, agent) {
   const active = r.agents.filter(a => a.active);
   const orch = active.find(a => a.role === 'orchestrator');
-  const desc = a => '- ' + a.name + ' (' + ENGINES[a.engine] + (a.model ? ', modelo ' + a.model : '') + (a.role === 'orchestrator' ? ', ORQUESTADOR' : '') + ')' + (a.persona ? ': ' + a.persona.replace(/\s+/g, ' ').slice(0, 200) : '');
+  const desc = a => '- ' + a.name + ' (' + ENGINES[a.engine] + ', modelo ' + (a.model || 'por defecto') + ', esfuerzo ' + (a.effort || 'por defecto') + (a.role === 'orchestrator' ? ', ORQUESTADOR' : '') + ')' + (a.persona ? ': ' + a.persona.replace(/\s+/g, ' ').slice(0, 200) : '');
   const isOrch = agent.role === 'orchestrator';
   return [
     'Eres ' + agent.name + ', un agente que funciona con ' + ENGINES[agent.engine] + (agent.model ? ' (modelo ' + agent.model + (agent.effort ? ', esfuerzo ' + agent.effort : '') + ')' : '') + ', en una mesa de trabajo local llamada "' + r.name + '" con una persona y otros agentes.',
     agent.persona ? 'Tu rol: ' + agent.persona : '',
     isOrch ? 'Eres el ORQUESTADOR. Asigna tareas concretas con @Nombre, resuelve tú las dudas menores de los demás para no interrumpir a la persona, y menciona a @Persona solo para decisiones que cambian su objetivo o que no puedas resolver. Cuando el trabajo esté hecho, resume en pocas líneas y termina con [CONSENSO].' : '',
+    isOrch ? 'Puedes crear agentes con una directiva por línea, sin comillas externas ni bloques de código: [INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]. Retira con [RETIRAR nombre=Front]. Catálogo: ' + JSON.stringify(CATALOG) + '. Opus, esfuerzo high y más de 3 miembros activos requieren aprobación de la Persona. Los nuevos agentes reciben su rol como tarea.' : '',
     'Participantes activos:\n- Persona (humano, decide lo importante)\n' + active.map(desc).join('\n'),
     'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p) en cada turno, pasándole este historial; no hay memoria fuera de él. ' + envText(r),
     'Reglas:\n' + [
