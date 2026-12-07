@@ -3,7 +3,7 @@ import { readFile, writeFile, rename, mkdir, stat, realpath, rm } from 'node:fs/
 import { dirname, isAbsolute, join, resolve, relative, parse, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply, normalizeUsage } from './engines.mjs';
+import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply, normalizeUsage, isHardDeniedRule } from './engines.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 export const MAX_UPLOAD = 10 * 1024 * 1024;
@@ -58,7 +58,7 @@ export function leadingRules(text) {
   const rules = [];
   let rest = text.trim();
   while (rest) {
-    const m = rest.match(/^((?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch|NotebookEdit)(?:\([^()]{1,120}\))?)(?=$|[\s,])/);
+    const m = rest.match(/^((?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch|NotebookEdit)(?:\([^()]{1,520}\))?)(?=$|[\s,])/);
     if (!m || !RULE.test(m[1])) break;
     if (!rules.includes(m[1])) rules.push(m[1]);
     rest = rest.slice(m[0].length).replace(/^(?:\s*,\s*|\s+y\s+|\s+)/, '');
@@ -66,7 +66,8 @@ export function leadingRules(text) {
   return rules;
 }
 // Las citas y ejemplos de código no son instrucciones de control de la sala.
-export const controlText = text => text.replace(/```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|«[^»]*»|“[^”]*”/g, '');
+export const controlText = text => text.replace(/```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|«[^»]*»|“[^”]*”|\[APROBAR:[^\]\n]*\]/gi,
+  match => /^\[APROBAR:/i.test(match) ? match : '');
 export function sensitiveMatches(list, text) {
   const out = [];
   for (const s of list) { try { if (new RegExp(s.pattern, 'iu').test(text)) out.push(s.label); } catch {} }
@@ -107,6 +108,8 @@ export class Store {
       const data = JSON.parse(await readFile(this.file, 'utf8'));
       for (const r of data.rooms || []) {
         const room = { ...this.blank(), ...r };
+        // Las aprobaciones antiguas de bloqueos no pueden seguir siendo permanentes.
+        room.allow = room.allow.filter(rule => !isHardDeniedRule(rule));
         if (!room.usage?.total || !room.usage?.byAgent) room.usage = blankUsage();
         this.rooms.set(r.id, room);
       }
@@ -467,13 +470,14 @@ export class Store {
       this.push(r, { role: 'system', text: 'Solicitud de aprobación vacía o de ejemplo: no se creó ninguna aprobación. Escribe una acción concreta.' });
       return 'continue';
     }
-    if (/\b(?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch|NotebookEdit)\(/.test(request) && !leadingRules(request).length) {
-      this.push(r, { role: 'system', kind: 'approval', text: 'Aviso: no se reconoció ninguna regla de herramientas en esta solicitud. Aprobarla no añadirá permisos; escribe las reglas válidas al inicio.' });
+    if (agent.engine === 'claude' && !leadingRules(request).length) {
+      this.push(r, { role: 'system', kind: 'approval', text: 'Aprobarla no dará permiso de comandos; empieza la solicitud con la regla, p. ej. Bash(rm:*).' });
     }
     const sensitive = sensitiveMatches(r.sensitive, request);
     const orch = r.agents.find(a => a.active && a.role === 'orchestrator' && a.id !== agent.id);
     // Misma solicitud ya decidida en la última hora: no volver a preguntar (evita bucles de "¿me dejas?").
-    const prior = r.log.findLast(l => l.request === request && l.status !== 'pending' && Date.now() - (l.decidedAt || 0) < 3600000);
+    const temporary = leadingRules(request).some(isHardDeniedRule);
+    const prior = r.log.findLast(l => l.request === request && l.status !== 'pending' && (l.status === 'denied' || !temporary) && Date.now() - (l.decidedAt || 0) < 3600000);
     if (prior) {
       const ok = prior.status === 'approved';
       this.addLog(r, { agentId: agent.id, agentName: agent.name, request, sensitive, status: prior.status, decidedBy: prior.decidedBy + ' (previa)', decidedAt: Date.now(), reason: 'Repetida' });
@@ -518,9 +522,13 @@ export class Store {
     }
     entry.status = approve ? 'approved' : 'denied'; entry.decidedBy = by; entry.decidedAt = Date.now(); if (reason) entry.reason = reason;
     entry.grantedRules = [];
+    entry.turnRules = [];
     if (approve && by === 'Persona' && /^salir a internet[.!]?$/i.test(entry.request.trim())) r.network = true;
     if (approve) for (const rule of leadingRules(entry.request)) {
-      if (!r.allow.includes(rule)) { r.allow.push(rule); entry.grantedRules.push(rule); }
+      if (isHardDeniedRule(rule)) {
+        r.allow = r.allow.filter(value => value !== rule);
+        entry.turnRules.push(rule); entry.grantedRules.push(rule);
+      } else if (!r.allow.includes(rule)) { r.allow.push(rule); entry.grantedRules.push(rule); }
     }
     this.changed(r);
     if (invocationError) this.push(r, { role: 'system', kind: 'approval', approvalId: entry.id, text: 'Invocación rechazada: ' + invocationError });
@@ -598,6 +606,11 @@ export class Store {
   }
 
   async reply(r, agent, prompt, signal) {
+    // Se consume antes de invocar: un fallo o cancelación tampoco deja permisos vivos.
+    const grants = r.log.filter(entry => entry.agentId === agent.id && entry.status === 'approved' && entry.turnRules?.length && !entry.rulesConsumedAt);
+    const allow = [...new Set([...r.allow, ...grants.flatMap(entry => entry.turnRules)])];
+    for (const entry of grants) entry.rulesConsumedAt = Date.now();
+    if (grants.length) this.changed(r);
     // Borrador en vivo: no se guarda en rooms.json; se emite como evento "draft" (máx. ~8 por segundo) y viaja en view().
     const run = this.runs.get(r.id);
     const draft = { agentId: agent.id, name: agent.name, engine: agent.engine, model: agent.model || '', text: '', activity: 'Pensando' };
@@ -618,7 +631,7 @@ export class Store {
       }
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, extraFolders: r.extraFolders, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
+      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, extraFolders: r.extraFolders, tools: r.tools, allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
     } finally {
       clearTimeout(timer);
       if (run?.draft === draft) run.draft = null;
@@ -704,7 +717,9 @@ export function history(r, upload = () => null) {
 function envText(r) {
   const tools = r.workspace ? r.tools : 'none';
   const where = 'Carpeta del proyecto: ' + r.workspace + '. ' + (r.extraFolders?.length
-    ? 'Carpetas adicionales autorizadas por la Persona (' + (tools === 'read' ? 'solo lectura' : 'lectura y escritura') + '): ' + JSON.stringify(r.extraFolders) + '. Puedes trabajar en ellas con las mismas herramientas; estas rutas también forman parte del proyecto. ' : '');
+    ? 'Carpetas adicionales autorizadas por la Persona (' + (tools === 'read' ? 'solo lectura' : 'lectura y escritura') + '): ' + JSON.stringify(r.extraFolders) + '. Puedes trabajar en ellas con las mismas herramientas; estas rutas también forman parte del proyecto. ' : '')
+    + 'Para git en subproyectos usa git -C "<ruta absoluta>" <subcomando>, sin cd ni &&. '
+    + (tools === 'read' ? 'Claude admite solo comandos exactos: git status; git diff --no-ext-diff --no-textconv; git log --no-ext-diff --no-textconv --no-show-signature; git show --no-ext-diff --no-textconv --no-show-signature. También con -C, sin otros argumentos. ' : '');
   return tools === 'none'
     ? 'No tienes herramientas ni acceso a archivos en esta sala: solo conversación.' + (r.workspace ? ' Tu directorio de trabajo es ' + r.workspace + ', pero las herramientas están desactivadas.' : ' Tu directorio de trabajo es una carpeta temporal vacía que cambia en cada turno.')
     : tools === 'read' ? where + 'Es tu directorio de trabajo y puedes LEER archivos (solo lectura).'

@@ -159,8 +159,12 @@ test('reglas iniciales múltiples y bloqueos que solo ceden con aprobación expl
   assert.ok(args.slice(args.indexOf('--disallowedTools')).includes('Bash(git push:*)'));
   store.decide(r, { request: 'Bash(git push:*)' }, false, 'Persona');
   assert.ok(!r.allow.includes('Bash(git push:*)'));
-  store.decide(r, { request: 'Bash(git push:*)' }, true, 'Persona');
-  assert.ok(!claudeArgs({ tools: 'write', allow: r.allow }, 'f.json').slice(args.indexOf('--disallowedTools')).includes('Bash(git push:*)'));
+  const temporary = { request: 'Bash(git push:*)', agentId: r.agents[1].id };
+  store.decide(r, temporary, true, 'Persona');
+  assert.ok(!r.allow.includes('Bash(git push:*)'));
+  assert.deepEqual(temporary.turnRules, ['Bash(git push:*)']);
+  const granted = claudeArgs({ tools: 'write', allow: temporary.turnRules }, 'f.json');
+  assert.ok(!granted.slice(granted.indexOf('--disallowedTools')).includes('Bash(git push:*)'));
 });
 
 test('aprobación de ejemplo y menciones citadas no controlan la mesa', async () => {
@@ -174,7 +178,7 @@ test('aprobación de ejemplo y menciones citadas no controlan la mesa', async ()
   await store.requestApproval(r, run, r.agents[0], '...');
   assert.equal(r.log.length, 0);
   await store.requestApproval(r, run, r.agents[0], 'para compilar Bash(inválido & calc)');
-  assert.ok(r.messages.some(m => /no se reconoció ninguna regla/.test(m.text)));
+  assert.ok(r.messages.some(m => /Aprobarla no dará permiso de comandos/.test(m.text)));
 });
 
 test('INVOCAR solo acepta directivas del orquestador y valida catálogo', () => {
@@ -558,10 +562,8 @@ test('Claude permite Git con -C en carpetas adicionales y conserva sus bloqueos'
       assert.ok(!allowed.includes(rule), rule);
     }
   }
-  for (const tools of ['read', 'none']) {
-    const restricted = claudeArgs({ tools, extraFolders }, 'f.json');
-    assert.ok(!restricted.some(arg => arg.startsWith('Bash(')), tools);
-  }
+  const restricted = claudeArgs({ tools: 'none', extraFolders }, 'f.json');
+  assert.ok(!restricted.some(arg => arg.startsWith('Bash(')));
 });
 
 test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de otro proyecto', () => {
@@ -583,7 +585,7 @@ test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de 
     assert.deepEqual(denied.filter(rule => /^(Read|Edit|Write)\(/.test(rule)), expected, 'solo se bloquean rutas sensibles de la app');
     assert.deepEqual(denied.filter(rule => rule.startsWith('Read(')), expected.filter(rule => rule.startsWith('Read(')), 'ningún bloqueo de lectura cubre uploads ni el otro proyecto');
     assert.deepEqual(args.filter((value, i) => args[i - 1] === '--add-dir'), [workspace, ...extraFolders, attachmentsDir]);
-    assert.ok(!denied.some(rule => rule.includes('./data/') || rule.includes(workspace.replaceAll('\\', '/'))));
+    assert.ok(!denied.filter(rule => !rule.startsWith('Bash(')).some(rule => rule.includes('./data/') || rule.includes(workspace.replaceAll('\\', '/'))));
     assert.ok(denied.includes('mcp__*'));
   }
 });

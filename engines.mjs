@@ -2,8 +2,9 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readdirSync, existsSync } from 'node:fs';
 
 export const MESSAGE = 8000;
 const MAX_OUTPUT = 1_000_000;   // por línea y para lo que se guarda
@@ -37,12 +38,31 @@ export async function codexDefaults() {
 //           Claude solo los de la lista segura + los aprobados (lo demás se niega solo).
 export const TOOL_LEVELS = ['none', 'read', 'write'];
 // Reglas de permiso al estilo Claude Code: Herramienta o Herramienta(patrón). Sin caracteres que cmd.exe interprete.
-export const RULE = /^[A-Za-z]{2,20}(\([A-Za-z0-9 _.:*\/\\=,@+\-]{1,120}\))?$/;
+export const RULE = /^[A-Za-z]{2,20}(\([A-Za-z0-9 _.:*\/\\=,@+"\-]{1,520}\))?$/;
 export const CATALOG = {
   codex: { 'gpt-6.1-sol': ['low', 'medium', 'high'] },
   claude: { 'claude-sonnet-5-5': ['low', 'medium', 'high'], 'claude-opus-5-5': ['low', 'medium', 'high'] },
 };
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
+// Reglas exactas: no se conceden --output, -L ni argumentos libres.
+export const READ_GIT = ['Bash(git status)', 'Bash(git diff --no-ext-diff --no-textconv)',
+  'Bash(git log --no-ext-diff --no-textconv --no-show-signature)',
+  'Bash(git show --no-ext-diff --no-textconv --no-show-signature)'];
+// PreToolUse: la lista de permisos de Claude no sustituye una lista cerrada.
+// Exit 2 bloquea la herramienta; también se bloquea si el JSON no es válido.
+export const READ_GIT_HOOK = `
+const fs = require('node:fs');
+const path = require('node:path');
+try {
+  const event = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const settings = JSON.parse(fs.readFileSync(path.join(__dirname, 'permissions.json'), 'utf8'));
+  const commands = settings.permissions.allow.filter(r => r.startsWith('Bash(')).map(r => r.slice(5, -1));
+  if (event.tool_name !== 'Bash' || !commands.includes(event.tool_input?.command)) throw Error('Comando fuera de la lista de Git de solo lectura.');
+} catch {
+  process.stderr.write('Solo se permiten los comandos exactos de Git de lectura, sin opciones adicionales, redirecciones ni encadenamientos.');
+  process.exitCode = 2;
+}
+`;
 // Aprobado: git local, pruebas y comprobación de sintaxis; node y npm run requieren permiso.
 // Las variantes destructivas de git se bloquean aunque su subcomando esté permitido.
 export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(git switch:*)', 'Bash(git worktree:*)', 'Bash(git stash:*)', 'Bash(git merge:*)', 'Bash(git tag:*)', 'Bash(git rev-parse:*)', 'Bash(git config --get:*)', 'Bash(git rm --cached:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(npm test:*)', 'Bash(node --test:*)', 'Bash(node --check:*)'];
@@ -72,20 +92,48 @@ export function codexArgs({ model, effort, tools, winSandbox, workspace = '', ex
     ...images.flatMap(path => ['-i', path]),
     '--json', '-'];
 }
-export function claudeArgs({ model, effort, tools, allow = [], workspace = '', extraFolders = [], attachmentsDir = '' }, mcpFile) {
-  const extra = allow.filter(r => RULE.test(r));
-  // Reutiliza las listas de Git para que permisos y bloqueos no diverjan con -C.
-  // Admite tanto rutas Windows como su escritura con / desde Bash.
-  const folderGitRules = rules => [...new Set(extraFolders.flatMap(path =>
+// Solo un nivel; no se recorren enlaces ni el contenido de los repositorios.
+export function discoverGitFolders(workspace = '', extraFolders = []) {
+  const roots = [...new Set([workspace, ...extraFolders].filter(Boolean))];
+  const folders = [...roots];
+  for (const root of roots) {
+    if (folders.length >= 20) break;
+    let children;
+    try { children = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (folders.length >= 20) break;
+      const path = join(root, child.name);
+      if (child.isDirectory() && WORKSPACE_PATH.test(path) && existsSync(join(path, '.git')) && !folders.includes(path)) folders.push(path);
+    }
+  }
+  return folders.slice(0, 20);
+}
+export function folderGitRules(rules, folders) {
+  return [...new Set(folders.flatMap(path =>
     [...new Set([path, path.replaceAll('\\', '/')])].flatMap(folder =>
       rules.filter(rule => rule.startsWith('Bash(git '))
         .map(rule => rule.replace('Bash(git ', `Bash(git -C "${folder}" `)))))];
+}
+export function isHardDeniedRule(rule) {
+  return HARD_DENY.includes(rule.replace(/^Bash\(git -C "[^"]+" /, 'Bash(git '));
+}
+export function claudeArgs({ model, effort, tools, allow = [], workspace = '', extraFolders = [], attachmentsDir = '' }, mcpFile) {
+  const extra = allow.filter(r => RULE.test(r));
+  // Las aprobaciones de lectura y web siguen vigentes en read; nunca habilitan
+  // herramientas de escritura ni amplían la lista cerrada de Bash.
+  const readExtra = extra.filter(r => /^(Read|Grep|Glob|WebFetch|WebSearch)(?:\(|$)/.test(r));
+  const readTools = [...new Set([...READ_TOOLS, 'Bash', ...readExtra.map(r => r.split('(')[0])])];
+  // Reutiliza las listas de Git para que permisos y bloqueos no diverjan con -C.
+  // Admite tanto rutas Windows como su escritura con / desde Bash.
+  const folders = tools === 'none' ? [] : discoverGitFolders(workspace, extraFolders);
+  const gitRules = rules => folderGitRules(rules, folders);
   const perm = tools === 'none' ? []
-    : tools === 'read' ? ['--tools', READ_TOOLS.join(','), '--allowedTools', ...READ_TOOLS, ...extra.filter(r => !r.startsWith('Bash')), '--permission-mode', 'dontAsk']
-    : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...SAFE_BASH, ...folderGitRules(SAFE_BASH), ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
+    : tools === 'read' ? ['--tools', readTools.join(','), '--allowedTools', ...READ_TOOLS, ...READ_GIT, ...gitRules(READ_GIT), ...readExtra, '--permission-mode', 'dontAsk']
+    : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...SAFE_BASH, ...gitRules(SAFE_BASH), ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
   // Bloqueos duros para Claude salvo que la persona/orquestador haya aprobado exactamente esa regla.
   const deny = [
-    ...(tools === 'write' ? [...HARD_DENY, ...folderGitRules(HARD_DENY)].filter(d => !extra.includes(d)) : []),
+    ...(tools === 'write' ? [...HARD_DENY, ...gitRules(HARD_DENY)].filter(d => !extra.includes(d)) : []),
+    ...(tools === 'read' ? [...HARD_DENY, ...gitRules(HARD_DENY)].filter(d => !readExtra.includes(d)) : []),
     ...(tools === 'read' || tools === 'write' ? DATA_DENY : []),
   ];
   return ['-p', ...(tools === 'none' ? ['--tools', ''] : perm),
@@ -99,11 +147,39 @@ export function claudeArgs({ model, effort, tools, allow = [], workspace = '', e
     ...(effort ? ['--effort', effort] : [])];
 }
 
-function shellEnv(profile) {
+// Veinte carpetas pueden superar el límite de cmd.exe. Las listas viajan en JSON,
+// que además conserva literalmente las comillas de las rutas en las reglas.
+export function claudePermissionSettings(args, settingsFile) {
+  const permissions = {};
+  const output = [];
+  for (let i = 0; i < args.length; i++) {
+    const key = { '--allowedTools': 'allow', '--disallowedTools': 'deny' }[args[i]];
+    if (!key) { output.push(args[i]); continue; }
+    permissions[key] = [];
+    while (i + 1 < args.length && !args[i + 1].startsWith('--')) permissions[key].push(args[++i]);
+  }
+  const settings = { permissions };
+  if (args[args.indexOf('--permission-mode') + 1] === 'dontAsk') {
+    const hookFile = join(dirname(settingsFile), 'read-git-hook.cjs');
+    settings.hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command',
+      command: `"${process.execPath.replaceAll('\\', '/')}" "${hookFile.replaceAll('\\', '/')}"` }] }] };
+  }
+  return { args: [...output, '--settings', settingsFile], settings };
+}
+
+export function shellEnv(profile, tools) {
   const env = { ...process.env };
   // Perfil de cuentas por sala: separa sesiones personales y laborales (cada perfil tiene su propio login).
   if (profile) { env.CODEX_HOME = profile.codex; env.CLAUDE_CONFIG_DIR = profile.claude; }
   for (const k of Object.keys(env)) if (/^(OPENAI_API_KEY|CODEX_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT)$/i.test(k)) delete env[k];
+  if (tools === 'read') {
+    // status no debe refrescar el índice; tampoco ejecutar fsmonitor, pager o GPG.
+    for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(k)) delete env[k];
+    Object.assign(env, { GIT_OPTIONAL_LOCKS: '0', GIT_PAGER: 'cat', PAGER: 'cat',
+      GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false',
+      GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_KEY_2: 'gc.auto', GIT_CONFIG_VALUE_2: '0' });
+  }
   return env;
 }
 
@@ -263,7 +339,14 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
     for (const path of [attachmentsDir, ...images]) if (path && !WORKSPACE_PATH.test(path)) throw fail(400, 'Ruta de adjunto inválida.');
     const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '', extraFolders, attachmentsDir, images };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
-    const args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
+    let args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
+    if (agent.engine === 'claude') {
+      const settingsFile = join(dir, 'permissions.json');
+      const prepared = claudePermissionSettings(args, settingsFile);
+      if (prepared.settings.hooks) await writeFile(join(dir, 'read-git-hook.cjs'), READ_GIT_HOOK);
+      await writeFile(settingsFile, JSON.stringify(prepared.settings));
+      args = prepared.args;
+    }
     const win = process.platform === 'win32';
     // Los lanzadores .cmd de Windows necesitan cmd.exe. Todos los tokens vienen de listas fijas o pasan SAFE_TOKEN.
     const command = win ? (process.env.ComSpec || 'cmd.exe') : agent.engine;
@@ -271,7 +354,7 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
     const name = ENGINES[agent.engine];
     const output = await new Promise((resolve, reject) => {
       if (signal.aborted) return reject(fail(499, 'Turno cancelado.'));
-      const proc = spawn(command, launchArgs, { cwd: workspace || dir, env: shellEnv(profile), windowsHide: true, windowsVerbatimArguments: win, stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(command, launchArgs, { cwd: workspace || dir, env: shellEnv(profile, tools), windowsHide: true, windowsVerbatimArguments: win, stdio: ['pipe', 'pipe', 'pipe'] });
       let size = 0, problem; const pieces = [];
       const stop = err => {
         if (problem) return;
