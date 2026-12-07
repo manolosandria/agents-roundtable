@@ -10,6 +10,7 @@ main{display:flex;flex-direction:column;min-height:0}
 .spacer{flex:1}
 .room-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;margin-top:4px;background:transparent;border-color:transparent}
 .room-item span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.room-item.current{background:#e3eee6;border-color:var(--line)}
+.rename{font:inherit;width:100%;margin-top:4px;padding:2px 6px;box-sizing:border-box}
 .pill{background:#c0392b;color:#fff;border-radius:999px;padding:0 .45rem;font-size:.75rem;font-weight:700}
 .dot{width:8px;height:8px;border-radius:50%;background:#2e8b57;animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.3}}
 .top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}h1{font-size:1.5rem;letter-spacing:-.03em;margin:0;cursor:text}
@@ -18,6 +19,8 @@ main{display:flex;flex-direction:column;min-height:0}
 .chip.claude{border-left-color:#98601e}.chip.off{opacity:.5}.chip.orch{box-shadow:0 0 0 2px #e8d79c}.chip small{color:var(--muted)}
 .chip-actions{display:none;gap:2px}.chip:hover .chip-actions,.chip:focus-within .chip-actions{display:flex}
 .mini{padding:0 .35rem;font-size:.75rem}
+.extra-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.25rem}.extra-list li{display:flex;align-items:center;gap:.4rem}
+.extra-list code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.8rem}#extra-error:empty{display:none}
 .timeline{flex:1;min-height:200px;border:1px solid var(--line);border-radius:12px;overflow:auto;padding:12px;background:#f2f6f0}
 .empty{color:var(--muted);text-align:center;padding-top:60px}
 .message{margin:0 0 9px;padding:8px 12px;border-left:3px solid #638773;border-radius:6px;background:#fff;overflow-wrap:anywhere}

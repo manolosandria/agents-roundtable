@@ -59,11 +59,12 @@ export const DATA_DENY = appDataPaths.flatMap(path => [
   ...dataRules(path + '/*.json'),
   ...dataRules(path + '/uploads/**', ['Edit', 'Write']),
 ]);
-export function codexArgs({ model, effort, tools, winSandbox, workspace = '', network = false, images = [] }) {
+export function codexArgs({ model, effort, tools, winSandbox, workspace = '', extraFolders = [], network = false, images = [] }) {
   return ['-a', 'never',
     ...(tools === 'none' ? ['-c', 'features.shell_tool=false'] : []),
     '-c', "web_search='disabled'", '-c', 'features.apps=false', '-c', 'features.plugins=false',
     'exec', ...(workspace ? ['-C', workspace] : []), '--ignore-user-config', '--sandbox', tools === 'write' ? 'workspace-write' : 'read-only', '--ephemeral', '--skip-git-repo-check',
+    ...(tools !== 'none' ? extraFolders.flatMap(path => ['--add-dir', path]) : []),
     ...(tools === 'write' && network === true ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []),
@@ -71,7 +72,7 @@ export function codexArgs({ model, effort, tools, winSandbox, workspace = '', ne
     ...images.flatMap(path => ['-i', path]),
     '--json', '-'];
 }
-export function claudeArgs({ model, effort, tools, allow = [], workspace = '', attachmentsDir = '' }, mcpFile) {
+export function claudeArgs({ model, effort, tools, allow = [], workspace = '', extraFolders = [], attachmentsDir = '' }, mcpFile) {
   const extra = allow.filter(r => RULE.test(r));
   const perm = tools === 'none' ? []
     : tools === 'read' ? ['--tools', READ_TOOLS.join(','), '--allowedTools', ...READ_TOOLS, ...extra.filter(r => !r.startsWith('Bash')), '--permission-mode', 'dontAsk']
@@ -83,6 +84,7 @@ export function claudeArgs({ model, effort, tools, allow = [], workspace = '', a
   ];
   return ['-p', ...(tools === 'none' ? ['--tools', ''] : perm),
     ...(workspace && tools !== 'none' ? ['--add-dir', workspace] : []),
+    ...(tools !== 'none' ? extraFolders.flatMap(path => ['--add-dir', path]) : []),
     ...(attachmentsDir ? ['--add-dir', attachmentsDir] : []),
     '--disallowedTools', 'mcp__*', ...deny,'--strict-mcp-config', '--mcp-config', mcpFile, '--setting-sources', '',
     // stream-json + parciales: el texto llega por trozos y se ve escribir en la sala; el resultado final sigue siendo el evento "result".
@@ -242,7 +244,7 @@ export function progressFrom(engine, ev, state) {
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
+export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   let usage = null;
   try {
@@ -251,8 +253,9 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], n
     const mcpFile = join(dir, 'no-mcp.json');
     if (agent.engine === 'claude') await writeFile(mcpFile, '{"mcpServers":{}}');
     if (workspace && !WORKSPACE_PATH.test(workspace)) throw fail(400, 'Carpeta del proyecto inválida.');
+    if (!Array.isArray(extraFolders) || extraFolders.length > 5 || extraFolders.some(path => typeof path !== 'string' || !WORKSPACE_PATH.test(path))) throw fail(400, 'Carpetas adicionales inválidas.');
     for (const path of [attachmentsDir, ...images]) if (path && !WORKSPACE_PATH.test(path)) throw fail(400, 'Ruta de adjunto inválida.');
-    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '', attachmentsDir, images };
+    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '', extraFolders, attachmentsDir, images };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
     const args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
     const win = process.platform === 'win32';

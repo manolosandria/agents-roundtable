@@ -1,6 +1,7 @@
 // Salas, agentes, debate multi-turno, orquestador, aprobaciones y bitácora.
-import { readFile, writeFile, rename, mkdir, stat, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readFile, writeFile, rename, mkdir, stat, realpath, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve, relative, parse, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply, normalizeUsage } from './engines.mjs';
 
@@ -126,7 +127,7 @@ export class Store {
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
   }
   async flush() { while (this.saving) await this.saving; }
-  blank() { return { usage: blankUsage(), summary: null, workspace: '', tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
+  blank() { return { usage: blankUsage(), summary: null, workspace: '', extraFolders: [], tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id) || this.maintenance.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
   effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
@@ -147,6 +148,27 @@ export class Store {
   }
   async updateRoom(id, input) {
     const r = this.room(id);
+    // Valida juntas las carpetas antes de modificar la sala, incluso al cambiar la principal.
+    let folders;
+    if ('extraFolders' in input || ('workspace' in input && String(input.workspace ?? '').trim() !== r.workspace && r.extraFolders.length)) {
+      if (this.runs.has(id) || this.maintenance.has(id)) throw fail(409, 'No se pueden cambiar las carpetas de una sala en marcha.');
+      const values = 'extraFolders' in input ? input.extraFolders : r.extraFolders;
+      if (!Array.isArray(values) || values.length > 5) throw fail(400, 'Carpetas adicionales: un array de hasta 5 rutas.');
+      const primary = ('workspace' in input ? String(input.workspace ?? '').trim() : r.workspace) || this.defaultWorkspace;
+      const key = path => process.platform === 'win32' ? path.toLowerCase() : path;
+      const home = key(await realpath(homedir()).catch(() => resolve(homedir())));
+      const seen = new Set(primary ? [key(await realpath(primary).catch(() => resolve(primary))) ] : []);
+      folders = [];
+      for (const value of values) {
+        if (typeof value !== 'string' || !isAbsolute(value.trim()) || !WORKSPACE_PATH.test(value.trim())) throw fail(400, 'Cada carpeta adicional debe ser una ruta absoluta válida.');
+        const path = await realpath(value.trim()).catch(() => null);
+        if (!path || !WORKSPACE_PATH.test(path) || !(await stat(path).catch(() => null))?.isDirectory()) throw fail(400, 'La carpeta adicional no existe o no es un directorio.');
+        const toHome = relative(key(path), home);
+        if (key(path) === key(parse(path).root) || !toHome || (!isAbsolute(toHome) && toHome !== '..' && !toHome.startsWith('..' + sep))) throw fail(400, 'La carpeta adicional no puede ser una raíz, la carpeta del usuario ni una carpeta superior a ella.');
+        if (seen.has(key(path))) throw fail(400, 'Las carpetas adicionales no pueden repetirse ni coincidir con la principal.');
+        seen.add(key(path)); folders.push(path);
+      }
+    }
     if ('tokenBudget' in input) {
       if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget < 1) throw fail(400, 'Presupuesto de tokens: entero positivo.');
       r.usage.budget = input.tokenBudget;
@@ -183,6 +205,7 @@ export class Store {
       }
       r.workspace = w;
     }
+    if (folders) r.extraFolders = folders;
     this.changed(r); return r;
   }
   deleteRoom(id) {
@@ -595,7 +618,7 @@ export class Store {
       }
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
+      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, extraFolders: r.extraFolders, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
     } finally {
       clearTimeout(timer);
       if (run?.draft === draft) run.draft = null;
@@ -680,7 +703,8 @@ export function history(r, upload = () => null) {
 }
 function envText(r) {
   const tools = r.workspace ? r.tools : 'none';
-  const where = 'Carpeta del proyecto: ' + r.workspace + '. ';
+  const where = 'Carpeta del proyecto: ' + r.workspace + '. ' + (r.extraFolders?.length
+    ? 'Carpetas adicionales autorizadas por la Persona (' + (tools === 'read' ? 'solo lectura' : 'lectura y escritura') + '): ' + JSON.stringify(r.extraFolders) + '. Puedes trabajar en ellas con las mismas herramientas; estas rutas también forman parte del proyecto. ' : '');
   return tools === 'none'
     ? 'No tienes herramientas ni acceso a archivos en esta sala: solo conversación.' + (r.workspace ? ' Tu directorio de trabajo es ' + r.workspace + ', pero las herramientas están desactivadas.' : ' Tu directorio de trabajo es una carpeta temporal vacía que cambia en cada turno.')
     : tools === 'read' ? where + 'Es tu directorio de trabajo y puedes LEER archivos (solo lectura).'

@@ -75,6 +75,13 @@
       <form id="room-settings" class="stack">
         <label>Carpeta del proyecto<input id="s-workspace" placeholder="C:\ruta\al\proyecto (vacío = raíz de la app)"></label>
         <p class="caption">Es la carpeta donde trabajan los agentes de esta sala: ahí leen y editan. Vacía = la propia app (Mesa de Agentes). Para trabajar en otro proyecto, crea otra sala con su ruta.</p>
+        <div class="stack" id="extra-box">
+          <span>Carpetas adicionales (máx. 5)</span>
+          <ul id="extra-list" class="extra-list"></ul>
+          <div class="row"><input id="s-extra" placeholder="C:\ruta\a\otra\carpeta" aria-label="Nueva carpeta adicional"><button type="button" id="add-extra">Añadir</button></div>
+          <p id="extra-error" class="caption warn" role="alert"></p>
+          <p class="caption">Los agentes pueden leer y editar también aquí, con el mismo nivel de herramientas. Se guardan al añadir o quitar; no se pueden cambiar con la sala en marcha.</p>
+        </div>
         <label>Herramientas<select id="s-tools"><option value="none">Ninguna (solo conversación)</option><option value="read">Leer la carpeta</option><option value="write">Leer y editar la carpeta</option></select></label>
         <p id="tools-info" class="caption"></p>
         <label class="check"><input type="checkbox" id="s-network"> Dar red a Codex (salir a internet)</label>

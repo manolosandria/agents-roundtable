@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
-import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdtemp, mkdir, rm, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir, homedir } from 'node:os';
+import { join, dirname, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../server.mjs';
 import { parseReply, progressFrom, codexArgs, claudeArgs, SAFE_BASH, DATA_DENY } from '../engines.mjs';
@@ -271,6 +271,24 @@ test('red apagada por defecto, API booleana y aprobación humana explícita', as
   assert.ok(!codexArgs({ tools: 'read', network: true }).includes(flag));
 });
 
+test('renombrar sala rechaza nombres vacios, recorta a 60 y conserva el cambio en la API', async t => {
+  const { store, call } = await serve(t);
+  const r = store.createRoom({ name: 'Original' });
+  const path = '/api/rooms/' + r.id;
+  for (const name of ['', '   ']) {
+    assert.equal((await call('PATCH', path, { name })).status, 400);
+    assert.equal(store.room(r.id).name, 'Original');
+  }
+  for (const [name, expected] of [['  Nuevo nombre  ', 'Nuevo nombre'], ['x'.repeat(61), 'x'.repeat(60)]]) {
+    const response = await call('PATCH', path, { name });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).name, expected);
+    assert.equal((await (await call('GET', path)).json()).name, expected);
+    const rooms = await (await call('GET', '/api/rooms')).json();
+    assert.equal(rooms.find(room => room.id === r.id).name, expected);
+  }
+});
+
 async function serve(t, options = {}) {
   const trial = http.createServer().listen(0, '127.0.0.1'); await once(trial, 'listening');
   const { port } = trial.address(); await new Promise(r => trial.close(r));
@@ -281,6 +299,97 @@ async function serve(t, options = {}) {
   const call = (method, path, body, headers = {}) => fetch(origin + path, { method, headers: { origin, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
   return { origin, call, store: app.store };
 }
+
+test('carpetas adicionales: valida rutas, evita duplicados y persiste los cambios', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-folders-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const primary = join(dir, 'principal'), extra = join(dir, 'libreria con espacios');
+  await mkdir(primary); await mkdir(extra);
+  const file = join(dir, 'archivo.txt'); await writeFile(file, 'texto');
+  const dataFile = join(dir, 'rooms.json');
+  const { store, call } = await serve(t, { dataFile, defaultWorkspace: primary });
+  const room = store.createRoom({}), path = `/api/rooms/${room.id}`;
+  assert.deepEqual(room.extraFolders, []);
+  const response = await call('PATCH', path, { extraFolders: [extra] });
+  assert.equal(response.status, 200);
+  const expected = [await realpath(extra)];
+  assert.deepEqual((await response.json()).extraFolders, expected);
+  assert.deepEqual((await (await call('GET', path)).json()).extraFolders, expected);
+  for (const extraFolders of [null, 'ruta', [null], ['relativa'], [join(dir, 'inexistente')], [file], [primary], [extra, join(extra, '.')], Array(6).fill(extra), [extra + '&calc']]) {
+    assert.equal((await call('PATCH', path, { extraFolders })).status, 400, JSON.stringify(extraFolders));
+    assert.deepEqual(room.extraFolders, expected, 'un error conserva las carpetas anteriores');
+  }
+  assert.equal((await call('PATCH', path, { workspace: extra })).status, 400, 'tampoco permite cambiar la principal para duplicar una adicional');
+  assert.equal(room.workspace, '');
+  await store.flush();
+  const restored = new Store(dataFile); await restored.load();
+  assert.deepEqual(restored.room(room.id).extraFolders, expected);
+  assert.equal((await call('PATCH', path, { extraFolders: [] })).status, 200);
+  assert.deepEqual(room.extraFolders, []);
+  await store.flush();
+});
+
+test('carpetas adicionales: bloquea cambios durante turnos y mantenimiento', async () => {
+  const store = new Store(null), room = store.createRoom({});
+  store.runs.set(room.id, {});
+  await assert.rejects(store.updateRoom(room.id, { extraFolders: [] }), { status: 409 });
+  store.runs.delete(room.id); store.maintenance.add(room.id);
+  await assert.rejects(store.updateRoom(room.id, { extraFolders: [] }), { status: 409 });
+});
+
+test('carpetas adicionales: guardar la misma principal permite cambiar ajustes durante un turno', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-same-folder-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const primary = join(dir, 'principal'), extra = join(dir, 'lib');
+  await mkdir(primary); await mkdir(extra);
+  const { store, call } = await serve(t);
+  const room = store.createRoom({}), path = `/api/rooms/${room.id}`;
+  await store.updateRoom(room.id, { workspace: primary, extraFolders: [extra] });
+  for (const busy of [store.runs, store.maintenance]) {
+    if (busy instanceof Map) busy.set(room.id, {}); else busy.add(room.id);
+    const response = await call('PATCH', path, { workspace: ' ' + primary + ' ', maxTurns: 9 });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).maxTurns, 9);
+    assert.equal((await call('PATCH', path, { workspace: dir })).status, 409);
+    busy.delete(room.id);
+  }
+});
+
+test('carpetas adicionales: rechaza raíces, el perfil del usuario y sus superiores', async t => {
+  const { store, call } = await serve(t);
+  const room = store.createRoom({}), path = `/api/rooms/${room.id}`;
+  for (const folder of new Set([parse(homedir()).root, homedir(), dirname(homedir())])) {
+    assert.equal((await call('PATCH', path, { extraFolders: [folder] })).status, 400, folder);
+    assert.deepEqual(room.extraFolders, []);
+  }
+});
+
+test('carpetas adicionales llegan a los argumentos de ambos motores según las herramientas', () => {
+  const workspace = join(tmpdir(), 'principal'), extraFolders = [join(tmpdir(), 'lib uno'), join(tmpdir(), 'lib-dos')];
+  const dirs = args => args.filter((_, i) => args[i - 1] === '--add-dir');
+  for (const tools of ['read', 'write']) {
+    assert.deepEqual(dirs(codexArgs({ workspace, extraFolders, tools })), extraFolders);
+    assert.deepEqual(dirs(claudeArgs({ workspace, extraFolders, tools }, 'm.json')), [workspace, ...extraFolders]);
+  }
+  assert.deepEqual(dirs(codexArgs({ workspace, extraFolders, tools: 'none' })), []);
+  assert.deepEqual(dirs(claudeArgs({ workspace, extraFolders, tools: 'none' }, 'm.json')), []);
+});
+
+test('carpetas adicionales llegan al prompt y a la invocación del turno', async () => {
+  const store = new Store(null, { real: true, defaultWorkspace: 'C:\\principal' }), room = store.createRoom({});
+  room.extraFolders = ['C:\\libreria'];
+  const agent = room.agents[1], effective = store.effective(room);
+  const prompt = buildPrompt(effective, agent);
+  assert.ok(prompt.includes(JSON.stringify(room.extraFolders)));
+  assert.match(prompt, /rutas también forman parte del proyecto/);
+  assert.match(buildPrompt({ ...effective, tools: 'read' }, agent), /solo lectura/);
+  assert.ok(!buildPrompt({ ...effective, tools: 'none' }, agent).includes('Carpetas adicionales autorizadas'));
+  store.callCLI = async (_, options) => {
+    assert.deepEqual(options.extraFolders, room.extraFolders);
+    return 'Hecho';
+  };
+  await store.reply(room, agent, prompt, new AbortController().signal);
+});
 
 test('demo: sala nueva con orquestador, debate multi-turno que termina solo', async t => {
   const { call, store, origin } = await serve(t);
@@ -445,13 +554,14 @@ test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de 
   ]);
   assert.deepEqual(DATA_DENY, expected);
   const attachmentsDir = join(appData, 'uploads', 'sala');
+  const extraFolders = [dirname(dirname(appData))]; // Una carpeta superior que contiene toda la app.
   for (const tools of ['read', 'write']) {
-    const args = claudeArgs({ tools, workspace, attachmentsDir, allow: [...expected] }, 'f.json');
+    const args = claudeArgs({ tools, workspace, extraFolders, attachmentsDir, allow: [...expected] }, 'f.json');
     const denied = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--strict-mcp-config'));
     for (const rule of expected) assert.ok(denied.includes(rule), `${tools}: aprobación no elimina ${rule}`);
     assert.deepEqual(denied.filter(rule => /^(Read|Edit|Write)\(/.test(rule)), expected, 'solo se bloquean rutas sensibles de la app');
     assert.deepEqual(denied.filter(rule => rule.startsWith('Read(')), expected.filter(rule => rule.startsWith('Read(')), 'ningún bloqueo de lectura cubre uploads ni el otro proyecto');
-    assert.deepEqual(args.filter((value, i) => args[i - 1] === '--add-dir'), [workspace, attachmentsDir]);
+    assert.deepEqual(args.filter((value, i) => args[i - 1] === '--add-dir'), [workspace, ...extraFolders, attachmentsDir]);
     assert.ok(!denied.some(rule => rule.includes('./data/') || rule.includes(workspace.replaceAll('\\', '/'))));
     assert.ok(denied.includes('mcp__*'));
   }

@@ -35,15 +35,25 @@ const time = t => new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', min
 async function loadRooms() {
   rooms = await api('GET', '/api/rooms');
   el('rooms-current').textContent = rooms.find(r => r.id === room?.id)?.name || 'Salas';
-  const nav = el('room-list'); nav.replaceChildren();
+  const nav = el('room-list');
+  if (nav.querySelector('.rename')) return; // no pisar un renombrado en curso
+  // Se reutilizan los botones existentes (por id) en vez de recrearlos: si el clic que abre
+  // una sala reconstruyera la lista, el segundo clic caería en otro nodo y se perdería el doble clic.
+  const prev = new Map([...nav.querySelectorAll('.room-item')].map(b => [b.dataset.id, b]));
   for (const r of rooms) {
-    const b = h('button', { type: 'button', className: 'room-item' + (room?.id === r.id ? ' current' : '') },
-      h('span', { textContent: r.name }),
-      r.pending ? h('span', { className: 'pill', textContent: r.pending }) : null,
-      r.running ? h('span', { className: 'dot', title: 'Debatiendo' }) : null);
-    b.onclick = () => openRoom(r.id);
-    nav.append(b);
+    const b = prev.get(r.id) || h('button', { type: 'button' });
+    prev.delete(r.id);
+    b.dataset.id = r.id;
+    b.className = 'room-item' + (room?.id === r.id ? ' current' : '');
+    const key = JSON.stringify([r.name, r.pending || 0, !!r.running]);
+    if (b.dataset.key !== key) b.dataset.key = key, b.replaceChildren(h('span', { textContent: r.name }),
+      ...(r.pending ? [h('span', { className: 'pill', textContent: r.pending })] : []),
+      ...(r.running ? [h('span', { className: 'dot', title: 'Debatiendo' })] : []));
+    b.onclick = () => { if (room?.id !== r.id) openRoom(r.id); };
+    b.ondblclick = () => renameRoom(r, b, true);
+    nav.append(b); // mueve los existentes al orden actual
   }
+  for (const b of prev.values()) b.remove();
 }
 async function openRoom(id) {
   room = await api('GET', '/api/rooms/' + id);
@@ -140,6 +150,7 @@ function drawRun() {
   el('run-status').textContent = room.running ? (room.status || 'Debatiendo…') : '';
   el('stop').hidden = !room.running;
   for (const id of ['compact-history', 'reset-history']) el(id).disabled = !!room.running;
+  drawExtra();
   el('history-info').textContent = room.summary ? 'Resumen guardado (' + time(room.summary.at) + ', ' + room.summary.text.length + ' caracteres).' : 'Sin resumen: los agentes reciben el historial completo.';
 }
 function drawAgents() {
@@ -289,11 +300,36 @@ function drawSettings() {
   el('s-allow').value = room.allow.join('\n');
   el('s-sensitive').value = room.sensitive.map(s => s.label + ' | ' + s.pattern).join('\n');
   el('tools-info').textContent = toolsInfo(room.tools);
-  drawNetwork();
+  drawNetwork(); drawExtra();
   el('profile-info').textContent = room.profile
     ? 'Esta sala usa cuentas propias. Inicia sesión una vez en una terminal: $env:CODEX_HOME="…\\data\\profiles\\' + room.profile + '\\codex"; codex login  y  $env:CLAUDE_CONFIG_DIR="…\\data\\profiles\\' + room.profile + '\\claude"; claude'
     : 'Usa las sesiones de Codex y Claude que tengas iniciadas en Windows.';
 }
+
+// Carpetas adicionales: se guardan al momento con PATCH { extraFolders }; el error del servidor (400/409) va junto al campo.
+function drawExtra() {
+  const list = room.extraFolders || [], busy = !!room.running;
+  el('extra-list').replaceChildren(...list.map(path => {
+    const x = h('button', { type: 'button', className: 'mini', textContent: '✕', title: 'Quitar', ariaLabel: 'Quitar ' + path, disabled: busy });
+    x.onclick = () => saveExtra(list.filter(p => p !== path));
+    return h('li', {}, h('code', { textContent: path, title: path }), x);
+  }));
+  el('s-extra').disabled = el('add-extra').disabled = busy || list.length >= 5;
+}
+async function saveExtra(folders) {
+  el('extra-error').textContent = '';
+  try {
+    const upd = await api('PATCH', '/api/rooms/' + room.id, { extraFolders: folders });
+    room.extraFolders = upd.extraFolders; el('s-extra').value = ''; drawExtra(); return true;
+  } catch (e) { el('extra-error').textContent = e.message; return false; }
+}
+function addExtra() {
+  const path = el('s-extra').value.trim(); if (!path) return el('s-extra').focus();
+  saveExtra([...(room.extraFolders || []), path]);
+}
+el('add-extra').onclick = addExtra;
+el('s-extra').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addExtra(); } }; // sin esto, Enter enviaría «Guardar sala»
+el('s-extra').oninput = () => { el('extra-error').textContent = ''; };
 
 // --- acciones ------------------------------------------------------------
 el('new-room').onsubmit = guard(async e => {
@@ -301,10 +337,35 @@ el('new-room').onsubmit = guard(async e => {
   const r = await api('POST', '/api/rooms', { name: el('new-room-name').value });
   el('new-room-name').value = ''; await openRoom(r.id);
 });
-el('room-name').ondblclick = guard(async () => {
-  const name = prompt('Nombre de la sala:', room.name); if (!name) return;
-  await api('PATCH', '/api/rooms/' + room.id, { name }); el('room-name').textContent = name; loadRooms();
-});
+// Renombrar en el sitio: Enter o salir del campo guarda, Esc cancela; vacío o igual deja el nombre anterior.
+// En la lista se sustituye el botón entero (un <input> dentro de un <button> no recibe bien las teclas).
+function renameRoom(r, node, replace) {
+  if (r.running || (room?.id === r.id && room.running)) return status('No se puede renombrar una sala en marcha.');
+  if (node.dataset.editing) return;
+  node.dataset.editing = '1';
+  const old = r.name, inp = h('input', { value: old, maxLength: 60, className: 'rename', ariaLabel: 'Nombre de la sala' });
+  if (replace) node.replaceWith(inp); else node.replaceChildren(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = async save => {
+    if (done) return; done = true;
+    const name = inp.value.trim();
+    if (replace) inp.replaceWith(node); else node.textContent = old;
+    delete node.dataset.editing;
+    if (!save || !name || name === old) return;
+    try {
+      const upd = await api('PATCH', '/api/rooms/' + r.id, { name });
+      if (room?.id === r.id) { room.name = upd.name ?? name; el('room-name').textContent = room.name; }
+    } catch (e) { status(e.message); }
+    loadRooms();
+  };
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  };
+  inp.onblur = () => finish(true);
+}
+el('room-name').ondblclick = () => room && renameRoom(room, el('room-name'), false);
 el('composer').onsubmit = guard(async e => {
   e.preventDefault();
   if (pendingFiles.some(f => f.uploading)) return status('Espera a que terminen de subirse los adjuntos.');
@@ -392,7 +453,8 @@ el('room-settings').onsubmit = guard(async e => {
   e.preventDefault();
   const sensitive = el('s-sensitive').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const i = l.indexOf('|'); return { label: l.slice(0, i).trim(), pattern: l.slice(i + 1).trim() }; });
   room = { ...await api('PATCH', '/api/rooms/' + room.id, {
-    workspace: el('s-workspace').value, tools: el('s-tools').value, maxTurns: Number(el('s-turns').value), ...(el('s-budget').value ? { tokenBudget: Number(el('s-budget').value) } : {}), profile: el('s-profile').value,
+    // workspace solo si cambia: con carpetas adicionales, el servidor revalida y daría 409 con la sala en marcha
+    ...(el('s-workspace').value.trim() !== room.workspace ? { workspace: el('s-workspace').value } : {}), tools: el('s-tools').value, maxTurns: Number(el('s-turns').value), ...(el('s-budget').value ? { tokenBudget: Number(el('s-budget').value) } : {}), profile: el('s-profile').value,
     notify: el('s-notify').checked, allow: el('s-allow').value.split('\n').map(x => x.trim()).filter(Boolean), sensitive,
   }), messages: room.messages };
   document.activeElement.blur(); drawSettings(); drawUsage(); status('Sala guardada.');
