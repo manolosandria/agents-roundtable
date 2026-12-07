@@ -7,8 +7,9 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 - App Node (ESM, sin dependencias): `server.mjs`, `orchestrator.mjs`, `engines.mjs`, `public/`, `test/`.
 - Lanzamiento de CLIs: `engines.mjs:42` (`codexArgs`) y `engines.mjs:52` (`claudeArgs`). El nivel de herramientas de cada sala es `none`, `read` o `write`. Las salas nuevas empiezan en `write`.
 - Esfuerzos permitidos: `'', low, medium, high, xhigh` (`engines.mjs:11`). A Codex se le pasa con `-c model_reasoning_effort=` y a Claude con `--effort`.
-- Historial: `data/rooms.json` (`server.mjs:102`). **Está versionado en git**, así que cada conversación ensucia el repo.
-- La raíz git es la carpeta padre `Mesa-de-Agentes`, no `mesa-agentes`.
+- Historial: `data/rooms.json` (`server.mjs:102`). Ignorado por `.gitignore`.
+- Codex: `--sandbox workspace-write` sin red (`engines.mjs:46`). Claude: `SAFE_BASH` + reglas aprobadas, `HARD_DENY` siempre (`engines.mjs:40-41`).
+- La raíz git ya es `mesa-agentes`. Historial limpio: `rooms.json` y el respaldo no aparecen en ningún commit. El autor es el correo personal. Ramas: `acceso-agentes`, `master`. Sin remoto.
 - El código no contiene rutas a `Downloads`.
 
 ## Decisiones tomadas
@@ -20,12 +21,41 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 - Contexto: la app envía `estado.md` más los últimos N mensajes, también al Orquestador. El historial completo se guarda aparte.
 - Paralelo: un agente por worktree, contrato fijado por el Orquestador antes de repartir, archivos con dueño, tests a partir del contrato y merge a `main` aprobado por la Persona.
 
-## Tareas
-1. [ ] Sacar `data/rooms*.json` de git (`.gitignore` + `git rm --cached`). Requiere aprobación.
-2. [ ] Mostrar modelo y esfuerzo de cada agente en la lista de participantes del prompt y en la UI.
+## Tareas (en orden)
+1. [x] Sacar `data/rooms*.json` y el respaldo de git y del historial.
+1b. [ ] Renombrar `master` → `main` y quitar `_original/` de todo el historial (decidido por la Persona 2026-12-06). Lo ejecuta la Persona en PowerShell: a la mesa se le deniega.
+2a. [ ] Acuse de recibo automático: cuando la app lanza a un agente, escribe en el chat «▶ Codex recibió el turno (HH:MM) — tarea: <1.ª línea del mensaje que lo mencionó>». Cuando termina sin responder, o con error o timeout, escribe «✖ Codex no respondió (motivo)». Lo hace la app, no el modelo, porque `exec`/`-p` solo devuelve texto al final del turno. — Codex
+2b. [ ] `leadingRules`: varias reglas por aprobación + aviso si no se reconoce ninguna. Investigar la aprobación vacía «...» con «No hay orquestador activo». — Codex
+2. [ ] Mostrar modelo y esfuerzo: prompt `desc()` en `orchestrator.mjs:394` (Codex) + fichas en `public/app.js` (Claude).
+4. [ ] `INVOCAR` / `RETIRAR` (contrato abajo). — Codex, revisa Claude.
+6a. [ ] Interruptor de red para Codex (aprobado por la Persona 2026-12-06). — Codex (back) + Claude (interruptor en UI)
+6b. [ ] Ampliar `SAFE_BASH` de Claude. Espera el sí de la Persona.
+2c. [ ] Panel lateral en pestañas (Aprobaciones, Agentes, Sala, Bitácora). — Front cuando exista; si no, Claude.
 3. [ ] Contexto acotado: `estado.md` + últimos N mensajes.
-4. [ ] Parser de `INVOCAR` / `RETIRAR` con plantilla, lista blanca y reglas de aprobación.
 5. [ ] Worktrees por implementador.
+
+## Dueños de archivos
+- Codex: `orchestrator.mjs`, `engines.mjs`, `server.mjs`, `test/`.
+- Claude (mientras no exista Front): `public/`.
+- Orquestador: `estado.md`.
+- Contrato: cada agente en el JSON de la sala ya trae `engine`, `model` y `effort`; vacío = "por defecto". Si el back añade un campo nuevo, avisa en la mesa antes.
+- Sin commits hasta que el Orquestador los pida; rama `acceso-agentes`.
+
+## Contrato tarea 4 — INVOCAR / RETIRAR
+- Sintaxis, una por línea, en un mensaje del Orquestador:
+  `[INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]`
+  `[RETIRAR nombre=Front]`
+- Solo se procesa si el autor es el agente con `role === 'orchestrator'`. Se ignora en mensajes de humanos, de otros agentes y del sistema.
+- Validación: `cli` ∈ `ENGINES`; `modelo` y `esfuerzo` en la lista blanca `CATALOG` (nueva, en `engines.mjs`): codex → `gpt-6.1-sol` [low, medium, high]; claude → `claude-sonnet-5-5`, `claude-opus-5-5` [low, medium, high]. `nombre` pasa `SAFE_TOKEN` y no choca con uno activo.
+- Sin aprobación: plantilla base (Codex `gpt-6.1-sol` medium, Claude Sonnet 5.5 medium) y hasta 3 agentes activos sin contar Orquestador.
+- Con aprobación (entra a la cola de aprobaciones existente): Opus, esfuerzo `high`, o pasar de 3 activos.
+- `RETIRAR` pone `active: false` (no borra el agente ni sus mensajes).
+- La app escribe un mensaje de sistema con el resultado: «Invocado Front (Claude, claude-sonnet-5-5, medium)» o el motivo del rechazo.
+- Tests: autor no orquestador → ignorado; modelo fuera de catálogo → rechazado; Opus → aprobación pendiente; retirar → inactivo.
+
+## Contrato tarea 6 — permisos (6a aprobada, 6b pendiente)
+- Red Codex: campo de sala `network: false` por defecto. Si `true`, `codexArgs` añade `-c sandbox_workspace_write.network_access=true`. Solo se activa desde la UI o tras aprobar «Salir a internet».
+- Claude: añadir a `SAFE_BASH` comandos locales y reversibles: `git add`, `git commit`, `git branch`, `git switch`, `git worktree`, `git stash`, `node`, `npm run`. `HARD_DENY` (push, reset, clean, rm, install, curl…) no cambia.
 
 ## Mensajes recuperados del respaldo (perdidos al mover la carpeta)
 Solo hubo un intercambio intermedio sobre el orden de los pasos: hacer el respaldo antes de cerrar la app (Codex señaló que lo visible podía estar solo en memoria). No hubo ninguna decisión nueva.
