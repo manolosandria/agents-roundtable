@@ -480,7 +480,12 @@ test('adjuntos: subir, servir, adjuntar al mensaje y aislar por sala', async t =
   assert.equal((await call('POST', `/api/rooms/${b.id}/messages`, { text: 'x', mode: 'note', attachments: [up.id] })).status, 400);
   const msg = await (await call('POST', `/api/rooms/${a.id}/messages`, { text: 'mira', mode: 'note', attachments: [up.id] })).json();
   assert.deepEqual(msg.attachments.map(x => x.name), ['evil__.png']);
-  assert.ok(buildPrompt(store.room(a.id), store.room(a.id).agents[0]).includes('evil__.png → ' + path));
+  store.room(a.id).uploads.find(u => u.id === up.id).path = 'ruta guardada manipulada';
+  const prompt = buildPrompt(store.room(a.id), store.room(a.id).agents[0], id => store.upload(a.id, id));
+  assert.ok(prompt.includes('evil__.png → ' + path));
+  assert.ok(!prompt.includes('ruta guardada manipulada'));
+  const long = await store.addUpload(a.id, { name: 'n'.repeat(100), data: png });
+  assert.ok(store.upload(a.id, long.id).path.endsWith('n'.repeat(100)));
   const txt = await (await call('POST', `/api/rooms/${a.id}/attachments`, { name: 'n.html', type: 'text/html', data: Buffer.from('<b>').toString('base64') })).json();
   const dl = await fetch(origin + `/api/rooms/${a.id}/attachments/${txt.id}`);
   assert.equal(dl.headers.get('content-type'), 'application/octet-stream');
@@ -488,6 +493,26 @@ test('adjuntos: subir, servir, adjuntar al mensaje y aislar por sala', async t =
   const big = Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64');
   assert.equal((await call('POST', `/api/rooms/${a.id}/attachments`, { name: 'big.bin', data: big })).status, 413);
   assert.equal(safeName('CON.txt'), 'archivo_CON.txt');
+});
+
+test('adjuntos: metadatos con traversal en rooms.json devuelven 404 y no llegan al prompt', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-up-invalid-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const initial = new Store(null), r = initial.createRoom({});
+  const files = ['..\\..\\x', '../../x', 'sub/x', 'sub\\x', 'C:\\x', '', null];
+  r.uploads = files.map((file, i) => ({ id: 'invalid-' + i, file, name: 'adjunto', path: 'ruta no confiable', type: 'image/png' }));
+  initial.push(r, { role: 'human', text: 'mira', attachments: r.uploads.map(u => ({ id: u.id, name: u.name })) });
+  const dataFile = join(dir, 'rooms.json');
+  await writeFile(dataFile, JSON.stringify({ rooms: [r] }));
+  const { store, origin } = await serve(t, { dataFile, uploadsDir: join(dir, 'uploads') });
+  for (const u of r.uploads) {
+    assert.throws(() => store.upload(r.id, u.id), { status: 404 });
+    assert.equal((await fetch(origin + `/api/rooms/${r.id}/attachments/${u.id}`)).status, 404);
+  }
+  assert.throws(() => store.cliAttachments(store.room(r.id)), { status: 404 });
+  const prompt = buildPrompt(store.room(r.id), r.agents[0], id => store.upload(r.id, id));
+  assert.ok(!prompt.includes('ruta no confiable'));
+  assert.equal(prompt.split('(no disponible)').length - 1, files.length);
 });
 
 test('adjuntos llegan a los CLI: -i para Codex y --add-dir solo de adjuntos para Claude', () => {
