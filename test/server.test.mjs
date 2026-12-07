@@ -543,6 +543,27 @@ test('argumentos de CLI: Codex recibe su modelo; Claude respeta niveles y bloque
   assert.ok(!claudeArgs({ tools: 'none', workspace: 'C:\proy' }, 'f.json').includes('--add-dir'));
 });
 
+test('Claude permite Git con -C en carpetas adicionales y conserva sus bloqueos', () => {
+  const extraFolders = ['C:\\proyectos\\mi galería', 'D:\\biblioteca'];
+  const args = claudeArgs({ tools: 'write', extraFolders }, 'f.json');
+  const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--permission-mode'));
+  const denied = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--strict-mcp-config'));
+  for (const folder of extraFolders.flatMap(path => [path, path.replaceAll('\\', '/')])) {
+    for (const rule of SAFE_BASH.filter(rule => rule.startsWith('Bash(git '))) {
+      assert.ok(allowed.includes(rule.replace('Bash(git ', `Bash(git -C "${folder}" `)), rule);
+    }
+    for (const command of ['push', 'reset', 'clean', 'checkout', 'branch -D', 'branch --delete', 'stash drop', 'stash clear', 'worktree remove', 'tag -d', 'switch --discard-changes']) {
+      const rule = `Bash(git -C "${folder}" ${command}:*)`;
+      assert.ok(denied.includes(rule), rule);
+      assert.ok(!allowed.includes(rule), rule);
+    }
+  }
+  for (const tools of ['read', 'none']) {
+    const restricted = claudeArgs({ tools, extraFolders }, 'f.json');
+    assert.ok(!restricted.some(arg => arg.startsWith('Bash(')), tools);
+  }
+});
+
 test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de otro proyecto', () => {
   const workspace = join(tmpdir(), 'mesa proyecto');
   const appData = fileURLToPath(new URL('../data', import.meta.url));

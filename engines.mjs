@@ -74,12 +74,18 @@ export function codexArgs({ model, effort, tools, winSandbox, workspace = '', ex
 }
 export function claudeArgs({ model, effort, tools, allow = [], workspace = '', extraFolders = [], attachmentsDir = '' }, mcpFile) {
   const extra = allow.filter(r => RULE.test(r));
+  // Reutiliza las listas de Git para que permisos y bloqueos no diverjan con -C.
+  // Admite tanto rutas Windows como su escritura con / desde Bash.
+  const folderGitRules = rules => [...new Set(extraFolders.flatMap(path =>
+    [...new Set([path, path.replaceAll('\\', '/')])].flatMap(folder =>
+      rules.filter(rule => rule.startsWith('Bash(git '))
+        .map(rule => rule.replace('Bash(git ', `Bash(git -C "${folder}" `)))))];
   const perm = tools === 'none' ? []
     : tools === 'read' ? ['--tools', READ_TOOLS.join(','), '--allowedTools', ...READ_TOOLS, ...extra.filter(r => !r.startsWith('Bash')), '--permission-mode', 'dontAsk']
-    : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...SAFE_BASH, ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
+    : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...SAFE_BASH, ...folderGitRules(SAFE_BASH), ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
   // Bloqueos duros para Claude salvo que la persona/orquestador haya aprobado exactamente esa regla.
   const deny = [
-    ...(tools === 'write' ? HARD_DENY.filter(d => !extra.includes(d)) : []),
+    ...(tools === 'write' ? [...HARD_DENY, ...folderGitRules(HARD_DENY)].filter(d => !extra.includes(d)) : []),
     ...(tools === 'read' || tools === 'write' ? DATA_DENY : []),
   ];
   return ['-p', ...(tools === 'none' ? ['--tools', ''] : perm),
