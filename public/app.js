@@ -95,6 +95,7 @@ let limits = null;
 const ago = ms => ms < 60e3 ? 'ahora' : ms < 3600e3 ? `hace ${Math.round(ms / 60e3)} min` : ms < 172800e3 ? `hace ${Math.round(ms / 3600e3)} h` : `hace ${Math.round(ms / 86400e3)} d`;
 const when = t => (t - Date.now() > 86400e3 ? new Date(t).toLocaleDateString('es-MX', { weekday: 'short' }) + ' ' : '') + time(t);
 const STATUS = { allowed: 'disponible', allowed_warning: 'cerca del límite', rejected: 'límite alcanzado' };
+const SYMBOL = { allowed: '✓', allowed_warning: '!', rejected: '✕' };
 function windowView(w, fallbackAt, now) {
   if (!w) return { cls: 'none', pct: null, text: 'sin datos' };
   if (Number.isFinite(w.resetsAt) && w.resetsAt <= now) return { cls: 'none', pct: null, text: 'ventana reiniciada, sin medir' };
@@ -103,7 +104,8 @@ function windowView(w, fallbackAt, now) {
   const reset = Number.isFinite(w.resetsAt) ? ' · reinicia ' + when(w.resetsAt) : '';
   const st = w.status ? STATUS[w.status] || w.status : '';
   const cls = (w.status === 'rejected' ? 'red' : w.status === 'allowed_warning' ? 'amber' : '') + (old ? ' old' : '');
-  if (!Number.isFinite(w.usedPercent)) return { cls, pct: null, text: (st || 'sin %') + reset };
+  // Sin %: el anillo va entero (no por partes) con el color del estado; solo si hay estado conocido.
+  if (!Number.isFinite(w.usedPercent)) return { cls: cls + ' status', pct: null, sym: SYMBOL[w.status] || null, text: (st || 'sin %') + reset };
   const p = Math.round(w.usedPercent);
   return { cls: cls || (p >= 90 ? 'red' : p >= 75 ? 'amber' : ''), pct: w.usedPercent, text: (old ? '≥ ' : '') + p + ' %' + reset };
 }
@@ -112,14 +114,15 @@ function drawLimits() {
   if (!limits) { box.hidden = true; return; }
   box.hidden = false;
   const now = Date.now();
-  for (const [engine, name] of [['codex', 'Codex'], ['claude', 'Claude']]) {
+  for (const [engine, name] of [['claude', 'Claude']]) { // Codex exec no envía rate_limits: sin dona
     const v = limits[engine] || {}, fig = el('lim-' + engine);
     const a = windowView(v.primary, v.measuredAt, now), b = windowView(v.secondary, v.measuredAt, now);
     const ring = (r, view, extra) => `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-bg"/>` +
-      (view.pct == null ? '' : `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-arc ${extra} ${view.cls}" stroke-dasharray="${Math.min(Math.max(view.pct, 0), 100).toFixed(2)} 100" stroke-dashoffset="25"/>`);
-    const center = a.pct == null ? '—' : (a.text.startsWith('≥') ? '≥' : '') + Math.round(a.pct) + '%';
+      (view.pct != null ? `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-arc ${extra} ${view.cls}" stroke-dasharray="${Math.min(Math.max(view.pct, 0), 100).toFixed(2)} 100" stroke-dashoffset="25"/>`
+        : view.sym ? `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-arc ${extra} ${view.cls}"/>` : '');
+    const center = a.pct != null ? (a.text.startsWith('≥') ? '≥' : '') + Math.round(a.pct) + '%' : a.sym || '—';
     const measured = Number.isFinite(v.measuredAt) ? 'medido ' + ago(now - v.measuredAt) : 'nunca medido';
-    fig.className = 'lim' + (a.pct == null && b.pct == null ? ' empty' : '');
+    fig.className = 'lim' + (a.pct == null && b.pct == null && !a.sym && !b.sym ? ' empty' : '') + (a.pct == null && a.sym ? ' ' + (a.cls.match(/red|amber/)?.[0] || 'ok') : '');
     fig.title = `${name} · 5 h: ${a.text} · semana: ${b.text} · ${measured}`;
     fig.innerHTML = `<div class="donut-wrap small"><svg viewBox="0 0 42 42" class="donut" aria-hidden="true">${ring(15.9155, a, 'outer')}${ring(10.5, b, 'inner')}</svg><b class="donut-pct"></b></div><figcaption><b></b><span></span><span></span><small></small></figcaption>`;
     fig.querySelector('.donut-pct').textContent = center;
