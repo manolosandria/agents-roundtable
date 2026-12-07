@@ -129,6 +129,8 @@ test('argumentos de CLI: Codex recibe su modelo; Claude respeta niveles y bloque
   const w = claudeArgs({ tools: 'write', allow: ['Bash(npm install:*)', 'mal & regla'] }, 'f.json');
   assert.ok(w.includes(SAFE_BASH[0]) && w.includes('Bash(npm install:*)') && !w.includes('mal & regla'));
   assert.ok(w.includes('Bash(git push:*)'), 'push sigue bloqueado');
+  for (const r of ['Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(npm run:*)']) assert.ok(w.includes(r), 'tarea 6b: ' + r);
+  for (const d of ['Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git push:*)', 'Bash(npm install:*)']) assert.ok(!SAFE_BASH.includes(d), 'no es seguro: ' + d);
   assert.equal(w.filter(x => x === 'Bash(npm install:*)').length, 1, 'la regla aprobada no se bloquea');
   const cw = codexArgs({ tools: 'write', workspace: 'C:\proy' });
   assert.equal(cw[cw.indexOf('-C') + 1], 'C:\proy'); assert.ok(cw.indexOf('-C') > cw.indexOf('exec'));

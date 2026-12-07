@@ -37,7 +37,9 @@ export const TOOL_LEVELS = ['none', 'read', 'write'];
 // Reglas de permiso al estilo Claude Code: Herramienta o Herramienta(patrón). Sin caracteres que cmd.exe interprete.
 export const RULE = /^[A-Za-z]{2,20}(\([A-Za-z0-9 _.:*\/\\=,@+\-]{1,120}\))?$/;
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
-export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(npm test:*)', 'Bash(npm run test:*)', 'Bash(node --test:*)'];
+// Tarea 6b (aprobada por la persona): git local y reversible + node/npm run sin pedir permiso.
+// Push, reset, clean, checkout, borrar, instalar y red siguen en HARD_DENY.
+export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(git switch:*)', 'Bash(git worktree:*)', 'Bash(git stash:*)', 'Bash(git merge:*)', 'Bash(git tag:*)', 'Bash(git rev-parse:*)', 'Bash(git config --get:*)', 'Bash(git rm --cached:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(node:*)', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(node --test:*)'];
 export const HARD_DENY = ['Bash(rm:*)', 'Bash(del:*)', 'Bash(rmdir:*)', 'Bash(Remove-Item:*)', 'Bash(git push:*)', 'Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git checkout:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(winget:*)', 'WebFetch', 'WebSearch'];
 export function codexArgs({ model, effort, tools, winSandbox, workspace = '' }) {
   return ['-a', 'never',

@@ -23,13 +23,13 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 
 ## Tareas (en orden)
 1. [x] Sacar `data/rooms*.json` y el respaldo de git y del historial.
-1b. [ ] Renombrar `master` → `main` y quitar `_original/` de todo el historial (decidido por la Persona 2026-12-06). Lo ejecuta la Persona en PowerShell: a la mesa se le deniega.
+1b. [x] Renombrar `master` → `main` y quitar `_original/` de todo el historial (hecho por la Persona 2026-12-06).
 2a. [ ] Acuse de recibo automático: cuando la app lanza a un agente, escribe en el chat «▶ Codex recibió el turno (HH:MM) — tarea: <1.ª línea del mensaje que lo mencionó>». Cuando termina sin responder, o con error o timeout, escribe «✖ Codex no respondió (motivo)». Lo hace la app, no el modelo, porque `exec`/`-p` solo devuelve texto al final del turno. — Codex
 2b. [ ] `leadingRules`: varias reglas por aprobación + aviso si no se reconoce ninguna. Investigar la aprobación vacía «...» con «No hay orquestador activo». — Codex
 2. [ ] Mostrar modelo y esfuerzo: prompt `desc()` en `orchestrator.mjs:394` (Codex) + fichas en `public/app.js` (Claude).
 4. [ ] `INVOCAR` / `RETIRAR` (contrato abajo). — Codex, revisa Claude.
 6a. [ ] Interruptor de red para Codex (aprobado por la Persona 2026-12-06). — Codex (back) + Claude (interruptor en UI)
-6b. [ ] Ampliar `SAFE_BASH` de Claude. Espera el sí de la Persona.
+6b. [x] Ampliar `SAFE_BASH` de Claude (aprobado 2026-12-06; hecho por el Orquestador en `engines.mjs:40-42` + test). Activo tras reiniciar la app. Además de lo previsto: `git merge`, `git tag`, `git rev-parse`, `git config --get`, `git rm --cached`.
 2c. [ ] Panel lateral en pestañas (Aprobaciones, Agentes, Sala, Bitácora). — Front cuando exista; si no, Claude.
 3. [ ] Contexto acotado: `estado.md` + últimos N mensajes.
 5. [ ] Worktrees por implementador.
@@ -53,7 +53,7 @@ Pasar de una sala fija a un Orquestador que despliega implementadores y revisore
 - La app escribe un mensaje de sistema con el resultado: «Invocado Front (Claude, claude-sonnet-5-5, medium)» o el motivo del rechazo.
 - Tests: autor no orquestador → ignorado; modelo fuera de catálogo → rechazado; Opus → aprobación pendiente; retirar → inactivo.
 
-## Contrato tarea 6 — permisos (6a aprobada, 6b pendiente)
+## Contrato tarea 6 — permisos (6a aprobada, 6b hecha)
 - Red Codex: campo de sala `network: false` por defecto. Si `true`, `codexArgs` añade `-c sandbox_workspace_write.network_access=true`. Solo se activa desde la UI o tras aprobar «Salir a internet».
 - Claude: añadir a `SAFE_BASH` comandos locales y reversibles: `git add`, `git commit`, `git branch`, `git switch`, `git worktree`, `git stash`, `node`, `npm run`. `HARD_DENY` (push, reset, clean, rm, install, curl…) no cambia.
 
