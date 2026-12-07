@@ -325,6 +325,18 @@ test('mencionar a @Persona y repartir a otros agentes no detiene la mesa', async
   assert.equal(notes.length >= 1, true);
 });
 
+test('todos los agentes mencionados en un reparto reciben turno aunque el primero marque consenso', async t => {
+  const store = new Store(null);
+  const r = store.createRoom({ preset: false });
+  store.addAgent(r.id, { name: 'Jefe', engine: 'claude', role: 'orchestrator' });
+  for (const name of ['Uno', 'Dos', 'Tres']) store.addAgent(r.id, { name, engine: 'claude' });
+  const said = [];
+  store.reply = async (room, agent) => { said.push(agent.name); return said.length === 1 ? '@Uno haz A. @Dos haz B. @Tres revisa.' : ['', 'Cambié el servidor y pasan las pruebas. [CONSENSO]', 'Ajusté la interfaz de pestañas.', 'Revisé los diffs sin hallazgos graves. [CONSENSO]'][said.length - 1] || '[PASO]'; };
+  store.post(r.id, { text: 'trabajen' });
+  await wait(store, r.id);
+  assert.deepEqual(said.slice(0, 4), ['Jefe', 'Uno', 'Dos', 'Tres']);
+});
+
 test('detección de eco y [PASO] de todos', async t => {
   const store = new Store(null);
   const r = store.createRoom({ preset: false });

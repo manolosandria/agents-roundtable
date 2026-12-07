@@ -306,7 +306,8 @@ export class Store {
     if (run.mode === 'once') return null;
     if (last?.role === 'agent') {
       const named = mentions(last.text, active).filter(a => a.id !== last.agentId);
-      if (named.length) return named[0];
+      // Todos los mencionados reciben turno, en orden; antes solo el primero y el resto se perdía.
+      if (named.length) { run.queue.push(...named.slice(1).map(a => a.id).filter(id => !run.queue.includes(id))); return named[0]; }
     }
     // ronda: primero quien no haya hablado desde tu último mensaje, en orden después del último que habló
     const idx = active.findIndex(a => a.id === last?.agentId);

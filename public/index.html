@@ -71,6 +71,10 @@
         <label>Reglas aprobadas (Claude), una por línea<textarea id="s-allow" rows="3" placeholder="Bash(npm run build:*)"></textarea></label>
         <label>Siempre pasan por mí: «Etiqueta | patrón regex», una por línea<textarea id="s-sensitive" rows="6"></textarea></label>
         <button>Guardar sala</button>
+        <p id="history-info" class="caption"></p>
+        <button type="button" id="compact-history">Comprimir historial</button>
+        <label class="check"><input type="checkbox" id="keep-summary" checked> Conservar resumen al reiniciar</label>
+        <button type="button" id="reset-history" class="danger">Reiniciar historial</button>
         <button type="button" id="delete-room" class="danger">Borrar sala</button>
       </form>
     </section>

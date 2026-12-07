@@ -66,6 +66,8 @@ function drawAll() { el('room-name').textContent = room.name; drawAgents(); draw
 function drawRun() {
   el('run-status').textContent = room.running ? (room.status || 'Debatiendo…') : '';
   el('stop').hidden = !room.running;
+  for (const id of ['compact-history', 'reset-history']) el(id).disabled = !!room.running;
+  el('history-info').textContent = room.summary ? 'Resumen guardado (' + time(room.summary.at) + ', ' + room.summary.text.length + ' caracteres).' : 'Sin resumen: los agentes reciben el historial completo.';
 }
 function drawAgents() {
   const box = el('agents'); box.replaceChildren();
@@ -92,7 +94,8 @@ function drawAgents() {
 function drawTimeline() {
   const log = el('timeline'); log.replaceChildren();
   if (!room.messages.length) log.append(h('p', { className: 'empty', textContent: 'Sala vacía. Tú abres la conversación.' }));
-  for (const m of room.messages) drawMessage(m, false);
+  const cut = room.summary?.upTo ? room.messages.findIndex(m => m.id === room.summary.upTo) : -1;
+  room.messages.forEach((m, i) => { drawMessage(m, false); if (i <= cut) log.lastElementChild?.classList.add('old'); });
   log.scrollTop = log.scrollHeight;
   requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
 }
@@ -101,7 +104,9 @@ function drawMessage(m, live) {
   log.querySelector('.empty')?.remove();
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   let node;
-  if (m.role === 'system') node = h('p', { className: 'sys' + (m.kind === 'approval' ? ' approval' : '') + (m.kind === 'turn' ? ' turn' + (m.text.startsWith('✖') ? ' fail' : '') : ''), textContent: m.text });
+  if (m.kind === 'summary') node = h('details', { className: 'sys summary' },
+    h('summary', { textContent: '— resumido hasta aquí — ' + m.text }), h('div', { className: 'summary-text', textContent: m.summary?.text || '' }));
+  else if (m.role === 'system') node = h('p', { className: 'sys' + (m.kind === 'approval' ? ' approval' : '') + (m.kind === 'turn' ? ' turn' + (m.text.startsWith('✖') ? ' fail' : '') : ''), textContent: m.text });
   else if (m.kind === 'pass') node = h('p', { className: 'sys', textContent: m.name + ' pasó.' });
   else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) },
     h('header', {}, h('b', { textContent: m.name }), h('small', { textContent: (m.engine ? ENG[m.engine] + (m.model ? ' · ' + m.model : '') + ' · ' : '') + time(m.at) })),
@@ -265,6 +270,20 @@ el('s-network').onchange = async () => {
   catch (e) { status(e.message); }
   drawNetwork();
 };
+async function reloadRoom() { room = await api('GET', '/api/rooms/' + room.id); drawAll(); loadRooms(); }
+el('compact-history').onclick = guard(async () => {
+  status('Comprimiendo historial…');
+  const r = await api('POST', `/api/rooms/${room.id}/compact`, {});
+  status(r.failed ? 'No se pudo comprimir; el historial sigue completo.' : r.compacted ? 'Historial comprimido.' : 'No había nada que comprimir.');
+  await reloadRoom();
+});
+el('reset-history').onclick = guard(async () => {
+  const keepSummary = el('keep-summary').checked;
+  if (!confirm('¿Reiniciar el historial de «' + room.name + '»? Se guarda una copia en data/archive y el chat queda vacío' + (keepSummary ? ', conservando el resumen.' : ' y sin resumen.'))) return;
+  await api('POST', `/api/rooms/${room.id}/reset`, { keepSummary });
+  status('Historial reiniciado.');
+  await reloadRoom();
+});
 el('delete-room').onclick = guard(async () => {
   if (!confirm('¿Borrar la sala «' + room.name + '» y todo su historial? No se puede deshacer.')) return;
   await api('DELETE', '/api/rooms/' + room.id); room = null;
