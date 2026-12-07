@@ -99,6 +99,29 @@ function shellEnv(profile) {
   return env;
 }
 
+// Entrada sin caché en input; las lecturas de caché se cuentan exclusivamente en cached.
+export function normalizeUsage(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const valid = n => Number.isSafeInteger(n) && n >= 0;
+  if (!['input', 'cached', 'output'].some(k => valid(value[k]))) return null;
+  const out = Object.fromEntries(['input', 'cached', 'output'].map(k => [k, valid(value[k]) ? value[k] : 0]));
+  if (typeof value.costUsd === 'number' && Number.isFinite(value.costUsd) && value.costUsd >= 0) out.costUsd = value.costUsd;
+  return out;
+}
+export function usageFrom(engine, event) {
+  if (!event || (engine === 'claude' ? event.type !== 'result' : event.type !== 'turn.completed')) return null;
+  const u = event.usage;
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+  const valid = n => Number.isSafeInteger(n) && n >= 0;
+  const count = n => valid(n) ? n : 0;
+  if (!['input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].some(k => valid(u[k]))) return null;
+  const cached = count(engine === 'claude' ? u.cache_read_input_tokens : u.cached_input_tokens);
+  const input = engine === 'claude'
+    ? count(u.input_tokens) + count(u.cache_creation_input_tokens)
+    : Math.max(0, count(u.input_tokens) - cached);
+  return normalizeUsage({ input, cached, output: count(u.output_tokens), costUsd: event.total_cost_usd });
+}
+
 export function parseReply(engine, stdout) {
   if (engine === 'claude') {
     // Con stream-json hay muchas líneas; vale la última de tipo "result" (o la única, en el formato json clásico).
@@ -172,6 +195,7 @@ const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
 export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000, onProgress = null }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
+  let usage = null;
   try {
     if (signal.aborted) throw fail(499, 'Turno cancelado.');
     if (profile) { await mkdir(profile.codex, { recursive: true }); await mkdir(profile.claude, { recursive: true }); }
@@ -208,6 +232,7 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], n
       const line = l => {
         if (!l.trim()) return;
         let ev = null; try { ev = JSON.parse(l); } catch {}
+        usage = usageFrom(agent.engine, ev) || usage;
         if (ev === null || keepLine(ev)) {
           if ((kept += l.length) > MAX_OUTPUT) return stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.'));
           pieces.push(l);
@@ -227,13 +252,17 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], n
       proc.once('error', () => { problem = fail(502, 'No pude iniciar la CLI de ' + name + '. Comprueba que esté instalada y en PATH.'); });
       proc.once('close', code => {
         clearTimeout(timer); signal.removeEventListener('abort', abort);
+        line(partial);
         if (problem) reject(problem);
         else if (code !== 0) reject(fail(502, 'La CLI de ' + name + ' no completó el turno (código ' + code + '). Comprueba versión, modelo e inicio de sesión.'));
-        else { line(partial); resolve(pieces.join('\n')); }
+        else resolve(pieces.join('\n'));
       });
       proc.stdin.end(prompt, 'utf8');
     });
-    try { return parseReply(agent.engine, output); } catch { throw fail(502, 'La CLI de ' + name + ' no devolvió una respuesta válida.'); }
+    try { return { text: parseReply(agent.engine, output), usage }; } catch { throw fail(502, 'La CLI de ' + name + ' no devolvió una respuesta válida.'); }
+  } catch (e) {
+    if (usage) e.usage = usage; // un turno fallido también puede haber consumido tokens
+    throw e;
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 

@@ -2,7 +2,7 @@
 import { readFile, writeFile, rename, mkdir, stat, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply } from './engines.mjs';
+import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply, normalizeUsage } from './engines.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 export const MAX_UPLOAD = 10 * 1024 * 1024;
@@ -18,6 +18,7 @@ const CONTEXT_CHARS = 48000;           // historial que viaja a cada agente
 const COMPACT_CHARS = 30000, SUMMARY_CHARS = 4000, KEEP_MESSAGES = 8;
 const MAX_LOG = 300;
 const DRAFT_MS = 120;                  // ritmo máximo de eventos de borrador en vivo
+const blankUsage = () => ({ budget: 1_000_000, total: { input: 0, cached: 0, output: 0 }, byAgent: {} });
 export const LIMITS = { maxTurns: [1, 30], maxAgents: 8 };
 const PASS = /^\s*\[PASO\]\s*$/i, CONSENSUS = /\[CONSENSO\]/i;
 const APPROVAL = /\[APROBAR:\s*([^\]\n]{1,2000})\]/i;
@@ -103,7 +104,11 @@ export class Store {
     if (!this.file) return;
     try {
       const data = JSON.parse(await readFile(this.file, 'utf8'));
-      for (const r of data.rooms || []) this.rooms.set(r.id, { ...this.blank(), ...r });
+      for (const r of data.rooms || []) {
+        const room = { ...this.blank(), ...r };
+        if (!room.usage?.total || !room.usage?.byAgent) room.usage = blankUsage();
+        this.rooms.set(r.id, room);
+      }
     } catch (e) { if (e.code !== 'ENOENT') console.error('No pude leer', this.file, '- empiezo vacío.'); }
   }
   save() {
@@ -121,7 +126,7 @@ export class Store {
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
   }
   async flush() { while (this.saving) await this.saving; }
-  blank() { return { summary: null, workspace: '', tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
+  blank() { return { usage: blankUsage(), summary: null, workspace: '', tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id) || this.maintenance.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
   effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
@@ -142,6 +147,10 @@ export class Store {
   }
   async updateRoom(id, input) {
     const r = this.room(id);
+    if ('tokenBudget' in input) {
+      if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget < 1) throw fail(400, 'Presupuesto de tokens: entero positivo.');
+      r.usage.budget = input.tokenBudget;
+    }
     if ('name' in input) { const n = String(input.name).trim().slice(0, 60); if (!n) throw fail(400, 'Nombre vacío.'); r.name = n; }
     if ('maxTurns' in input) { const n = Number(input.maxTurns); if (!Number.isInteger(n) || n < LIMITS.maxTurns[0] || n > LIMITS.maxTurns[1]) throw fail(400, 'Turnos máximos: 1 a 30.'); r.maxTurns = n; }
     if ('tools' in input) { if (!TOOL_LEVELS.includes(input.tools)) throw fail(400, 'Herramientas inválidas.'); r.tools = input.tools; }
@@ -534,7 +543,7 @@ export class Store {
     ].join('\n\n');
     try {
       const text = this.real
-        ? await this.callCLI({ engine: 'claude', model: 'claude-sonnet-5-5', effort: 'low' }, {
+        ? await this.measuredCLI(r, { id: '_summary', name: 'Compresión', engine: 'claude', model: 'claude-sonnet-5-5', effort: 'low' }, {
           prompt, tools: 'none', workspace: '', profile: this.profileDirs(r), signal, timeoutMs: 150000,
         })
         : ('Resumen de demostración: ' + (r.summary?.text || '').slice(0, 1800) + '\n' + source.filter(m => m.role !== 'system').map(m => m.name + ': ' + m.text).join('\n').slice(-2100));
@@ -586,12 +595,49 @@ export class Store {
       }
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await this.callCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
+      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
     } finally {
       clearTimeout(timer);
       if (run?.draft === draft) run.draft = null;
       this.emit(r.id, { type: 'draft', draft: null, agentId: agent.id });
     }
+  }
+  recordUsage(r, agent, value) {
+    const usage = normalizeUsage(value);
+    if (!usage) return;
+    r.usage ||= blankUsage();
+    const id = agent.id || '_summary';
+    const prev = Object.hasOwn(r.usage.byAgent, id) ? r.usage.byAgent[id] : null;
+    const entry = prev || { input: 0, cached: 0, output: 0, turns: 0, last: null, samples: [] };
+    const samples = (entry.samples || []).slice(-31);
+    const sorted = samples.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : null;
+    const tokens = usage.input + usage.cached + usage.output;
+    entry.name = agent.name || id;
+    entry.last = { ...usage, at: Date.now(), warning: usage.input + usage.cached > 150_000 || (median !== null && tokens > median * 3) };
+    entry.samples = [...samples, tokens].slice(-31);
+    entry.turns++;
+    for (const key of ['input', 'cached', 'output']) {
+      entry[key] += usage[key];
+      r.usage.total[key] += usage[key];
+    }
+    if (usage.costUsd !== undefined) {
+      entry.costUsd = (entry.costUsd || 0) + usage.costUsd;
+      r.usage.total.costUsd = (r.usage.total.costUsd || 0) + usage.costUsd;
+    }
+    r.usage.byAgent[id] = entry;
+    this.touch(r);
+    this.emit(r.id, { type: 'usage', usage: r.usage });
+  }
+  async measuredCLI(r, agent, options) {
+    let result;
+    try { result = await this.callCLI(agent, options); }
+    catch (e) { this.recordUsage(r, agent, e.usage); throw e; }
+    // Admite adaptadores antiguos y simulaciones que aún devuelven solo texto.
+    if (typeof result === 'string') return result;
+    this.recordUsage(r, agent, result?.usage);
+    return result?.text;
   }
   async callCLI(agent, options) {
     // cola global: una llamada a la vez para no duplicar costos ni chocar con límites
@@ -640,6 +686,12 @@ function envText(r) {
     : tools === 'read' ? where + 'Es tu directorio de trabajo y puedes LEER archivos (solo lectura).'
     : where + 'Es tu directorio de trabajo: puedes leer, editar y crear archivos dentro de ella y correr comandos locales. Codex corre en un sandbox ' + (r.network === true ? 'con red habilitada' : 'sin red') + '; Claude solo tiene comandos de una lista segura más los aprobados.' + (r.allow.length ? ' Reglas ya aprobadas: ' + r.allow.join(', ') + '.' : '');
 }
+export function usageReport(r) {
+  const entries = Object.values(r.usage?.byAgent || {});
+  return 'Tokens (entrada/caché/salida; presupuesto excluye caché): ' + (entries.length ? entries.map(e =>
+    `${e.last?.warning ? '⚠' : ''}${e.name}: últ ${e.last?.input || 0}/${e.last?.cached || 0}/${e.last?.output || 0}, total ${e.input}/${e.cached}/${e.output}`
+  ).join('; ') : 'sin datos medidos') + '.';
+}
 export function buildPrompt(r, agent, upload) {
   const active = r.agents.filter(a => a.active);
   const orch = active.find(a => a.role === 'orchestrator');
@@ -649,6 +701,7 @@ export function buildPrompt(r, agent, upload) {
     'Eres ' + agent.name + ', un agente que funciona con ' + ENGINES[agent.engine] + (agent.model ? ' (modelo ' + agent.model + (agent.effort ? ', esfuerzo ' + agent.effort : '') + ')' : '') + ', en una mesa de trabajo local llamada "' + r.name + '" con una persona y otros agentes.',
     agent.persona ? 'Tu rol: ' + agent.persona : '',
     isOrch ? 'Eres el ORQUESTADOR. Asigna tareas concretas con @Nombre, resuelve tú las dudas menores de los demás para no interrumpir a la persona, y menciona a @Persona solo para decisiones que cambian su objetivo o que no puedas resolver. Cuando el trabajo esté hecho, resume en pocas líneas y termina con [CONSENSO].' : '',
+    isOrch ? usageReport(r) : '',
     isOrch ? 'Puedes crear agentes con una directiva por línea, sin comillas externas ni bloques de código: [INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]. Retira con [RETIRAR nombre=Front]. Catálogo: ' + JSON.stringify(CATALOG) + '. Opus, esfuerzo high y más de 3 miembros activos requieren aprobación de la Persona. Los nuevos agentes reciben su rol como tarea.' : '',
     'Participantes activos:\n- Persona (humano, decide lo importante)\n' + active.map(desc).join('\n'),
     'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p) en cada turno, pasándole este historial; no hay memoria fuera de él. ' + envText(r),
@@ -669,6 +722,7 @@ export function approvalPrompt(r, orch, requester, request, upload) {
   return [
     'Eres ' + orch.name + ', el orquestador de la mesa "' + r.name + '". ' + requester.name + ' pide aprobación para: «' + request + '».',
     'Entorno: ' + envText(r),
+    usageReport(r),
     'La persona te delegó solo lo gris: acciones de bajo riesgo, reversibles, dentro de la carpeta del proyecto y alineadas con lo que pidió. Ya se descartó que coincida con la lista sensible (' + r.sensitive.map(s => s.label).join('; ') + '), pero si ves que en el fondo cae en ella, o tienes cualquier duda, ESCALA.',
     'Responde con una sola línea que empiece con APROBADO, RECHAZADO o ESCALAR, seguida de la razón en pocas palabras.',
     'Historial reciente:\n\n' + history(r, upload).slice(-12000),

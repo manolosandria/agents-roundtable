@@ -57,13 +57,42 @@ function onEvent(ev) {
   if (!room) return;
   if (ev.type === 'message') { room.messages.push(ev.message); drawMessage(ev.message, true); if (ev.message.kind === 'approval') refreshRoom(); }
   else if (ev.type === 'status') { room.running = ev.running; room.status = ev.status; drawRun(); if (!ev.running) loadRooms(); }
-  else if (ev.type === 'room') { const { messages } = room; room = { ...ev.room, messages }; drawAgents(); drawApprovals(); drawSettings(); drawRun(); }
+  else if (ev.type === 'room') { const { messages } = room; room = { ...ev.room, messages }; drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); }
   else if (ev.type === 'draft') drawDraft(ev.draft);
+  else if (ev.type === 'usage') { room.usage = ev.usage; drawUsage(); }
+}
+
+// --- consumo de tokens -----------------------------------------------------
+const tok = n => new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+const num = v => (Number.isFinite(v) && v > 0 ? v : 0);
+function drawUsage() {
+  const u = room?.usage, box = el('usage');
+  if (!u?.total) { box.hidden = true; return; }
+  box.hidden = false;
+  const budget = num(u.budget) || 1_000_000;
+  const used = num(u.total.input) + num(u.total.output); // la caché va aparte: cuesta mucho menos
+  const pct = used / budget * 100;
+  el('usage-arc').setAttribute('stroke-dasharray', Math.min(pct, 100).toFixed(2) + ' 100');
+  box.classList.toggle('amber', pct >= 75 && pct < 90); box.classList.toggle('red', pct >= 90);
+  el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
+  const left = Math.max(budget - used, 0);
+  const cost = num(u.total.costUsd);
+  el('usage-sum').textContent = `${tok(used)} de ${tok(budget)} · quedan ${tok(left)}` + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
+  box.title = `Entrada ${num(u.total.input)} · caché ${num(u.total.cached)} · salida ${num(u.total.output)}`;
+  const list = el('usage-agents'); list.replaceChildren();
+  const entries = Object.entries(u.byAgent || {}).filter(([, e]) => e && typeof e === 'object')
+    .sort(([, a], [, b]) => (num(b.input) + num(b.output)) - (num(a.input) + num(a.output)));
+  for (const [id, e] of entries) {
+    const name = id === '_summary' ? 'Resúmenes' : room.agents.find(a => a.id === id)?.name || e.name || id;
+    const warn = e.last?.warning === true;
+    list.append(h('li', { className: warn ? 'warn' : '', title: `${num(e.turns)} turnos · último: entrada ${num(e.last?.input)}, caché ${num(e.last?.cached)}, salida ${num(e.last?.output)}` + (warn ? ' · consumo anómalo' : '') },
+      h('span', { textContent: (warn ? '⚠ ' : '') + name }), h('span', { textContent: tok(num(e.input) + num(e.output)) })));
+  }
 }
 async function refreshRoom() { if (room) { room = await api('GET', '/api/rooms/' + room.id); drawApprovals(); loadRooms(); } }
 
 // --- dibujo --------------------------------------------------------------
-function drawAll() { el('room-name').textContent = room.name; drawTimeline(); drawDraft(room.draft || null); drawAgents(); drawApprovals(); drawSettings(); drawRun(); }
+function drawAll() { el('room-name').textContent = room.name; drawTimeline(); drawDraft(room.draft || null); drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); }
 function drawRun() {
   el('run-status').textContent = room.running ? (room.status || 'Debatiendo…') : '';
   el('stop').hidden = !room.running;
@@ -212,6 +241,7 @@ function drawNetwork() {
 function drawSettings() {
   if (document.activeElement?.closest('#room-settings')) return; // no pisar lo que estás editando
   el('s-workspace').value = room.workspace; el('s-tools').value = room.tools; el('s-turns').value = room.maxTurns;
+  el('s-budget').value = room.usage?.budget || 1_000_000;
   el('s-profile').value = room.profile; el('s-notify').checked = room.notify;
   el('s-allow').value = room.allow.join('\n');
   el('s-sensitive').value = room.sensitive.map(s => s.label + ' | ' + s.pattern).join('\n');
@@ -319,10 +349,10 @@ el('room-settings').onsubmit = guard(async e => {
   e.preventDefault();
   const sensitive = el('s-sensitive').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const i = l.indexOf('|'); return { label: l.slice(0, i).trim(), pattern: l.slice(i + 1).trim() }; });
   room = { ...await api('PATCH', '/api/rooms/' + room.id, {
-    workspace: el('s-workspace').value, tools: el('s-tools').value, maxTurns: Number(el('s-turns').value), profile: el('s-profile').value,
+    workspace: el('s-workspace').value, tools: el('s-tools').value, maxTurns: Number(el('s-turns').value), ...(el('s-budget').value ? { tokenBudget: Number(el('s-budget').value) } : {}), profile: el('s-profile').value,
     notify: el('s-notify').checked, allow: el('s-allow').value.split('\n').map(x => x.trim()).filter(Boolean), sensitive,
   }), messages: room.messages };
-  document.activeElement.blur(); drawSettings(); status('Sala guardada.');
+  document.activeElement.blur(); drawSettings(); drawUsage(); status('Sala guardada.');
 });
 el('s-tools').onchange = () => { el('tools-info').textContent = toolsInfo(el('s-tools').value, el('s-network').checked); };
 el('s-network').onchange = async () => {

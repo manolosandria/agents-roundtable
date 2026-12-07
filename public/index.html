@@ -9,6 +9,15 @@
     <span id="mode" class="badge">Comprobando…</span>
     <form id="new-room" class="row"><input id="new-room-name" maxlength="60" placeholder="Nueva sala"><button>+</button></form>
     <nav id="room-list"></nav>
+    <section id="usage" class="usage" aria-label="Consumo de tokens de la sala" hidden>
+      <p class="eyebrow">TOKENS</p>
+      <div class="donut-wrap">
+        <svg viewBox="0 0 42 42" class="donut" aria-hidden="true"><circle cx="21" cy="21" r="15.9155" class="donut-bg"/><circle id="usage-arc" cx="21" cy="21" r="15.9155" class="donut-arc" stroke-dasharray="0 100" stroke-dashoffset="25"/></svg>
+        <b id="usage-pct" class="donut-pct"></b>
+      </div>
+      <p id="usage-sum" class="caption"></p>
+      <ul id="usage-agents" class="usage-agents"></ul>
+    </section>
     <button type="button" id="enable-notif" class="quiet" hidden>Activar avisos del navegador</button>
   </aside>
 
@@ -65,6 +74,8 @@
         <label class="check"><input type="checkbox" id="s-network"> Dar red a Codex (salir a internet)</label>
         <p id="network-info" class="caption"></p>
         <label>Tope de turnos por mensaje<input id="s-turns" type="number" min="1" max="30"></label>
+        <label>Presupuesto de tokens<input id="s-budget" type="number" min="1" step="1"></label>
+        <p class="caption">Solo cuenta entrada sin caché + salida. Es una referencia de la sala: las CLI no informan del saldo real de tu cuenta.</p>
         <label>Perfil de cuentas<input id="s-profile" maxlength="24" placeholder="vacío = tus sesiones globales"></label>
         <p id="profile-info" class="caption"></p>
         <label class="check"><input type="checkbox" id="s-notify"> Notificarme cuando me necesiten</label>

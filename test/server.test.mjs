@@ -31,7 +31,7 @@ test('compact combina resumen anterior, conserva ocho mensajes y usa Sonnet low 
   for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: 'nuevo ' + i });
   const before = structuredClone(r.messages);
   store.callCLI = async (agent, options) => {
-    assert.deepEqual(agent, { engine: 'claude', model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.deepEqual(agent, { id: '_summary', name: 'Compresión', engine: 'claude', model: 'claude-sonnet-5-5', effort: 'low' });
     assert.equal(options.tools, 'none');
     assert.equal(options.workspace, '');
     assert.equal(options.attachmentsDir, undefined);
