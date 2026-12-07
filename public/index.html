@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mesa de Agentes</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<body>
+<div class="shell">
+  <aside class="rooms">
+    <p class="eyebrow">MESA DE AGENTES</p>
+    <span id="mode" class="badge">Comprobando…</span>
+    <form id="new-room" class="row"><input id="new-room-name" maxlength="60" placeholder="Nueva sala"><button>+</button></form>
+    <nav id="room-list"></nav>
+    <button type="button" id="enable-notif" class="quiet" hidden>Activar avisos del navegador</button>
+  </aside>
+
+  <main id="room" hidden>
+    <header class="top">
+      <h1 id="room-name" title="Doble clic para renombrar"></h1>
+      <span id="run-status" class="caption" role="status"></span>
+    </header>
+    <div id="agents" class="agents"></div>
+
+    <section id="timeline" class="timeline" role="log" aria-label="Conversación"></section>
+
+    <form id="composer">
+      <textarea id="prompt" rows="3" maxlength="8000" placeholder="Escribe. Usa @Nombre para dirigirte a un agente, @todos para todos. Puedes escribir aunque estén debatiendo."></textarea>
+      <div class="row controls">
+        <select id="mode-select" title="Cómo responden">
+          <option value="discuss">Debatir (multi-turno)</option>
+          <option value="once">Una vuelta (cada uno una vez)</option>
+          <option value="note">Solo anotar</option>
+        </select>
+        <button id="send" type="submit">Enviar</button>
+        <button type="button" id="stop" hidden>Detener</button>
+        <span class="spacer"></span>
+        <span id="status" class="caption"></span>
+      </div>
+    </form>
+  </main>
+
+  <aside id="side" class="side" hidden>
+    <details open><summary>Aprobaciones <span id="pending-count" class="pill" hidden></span></summary><div id="approvals"></div></details>
+    <details><summary>Agentes</summary>
+      <form id="add-agent" class="stack">
+        <div class="row"><input id="a-name" maxlength="24" placeholder="Nombre" required><select id="a-engine"></select></div>
+        <div class="row"><input id="a-model" maxlength="64" placeholder="Modelo (vacío = por defecto)"><select id="a-effort"></select></div>
+        <textarea id="a-persona" rows="2" maxlength="1500" placeholder="Rol: p. ej. crítico de seguridad, revisa riesgos"></textarea>
+        <label class="check"><input type="checkbox" id="a-orch"> Orquestador</label>
+        <button>Añadir agente</button>
+      </form>
+    </details>
+    <details><summary>Sala</summary>
+      <form id="room-settings" class="stack">
+        <label>Carpeta del proyecto<input id="s-workspace" placeholder="C:\ruta\al\proyecto (vacío = ninguna)"></label>
+        <label>Herramientas<select id="s-tools"><option value="none">Ninguna (solo conversación)</option><option value="read">Leer la carpeta</option><option value="write">Leer y editar la carpeta</option></select></label>
+        <p id="tools-info" class="caption"></p>
+        <label>Tope de turnos por mensaje<input id="s-turns" type="number" min="1" max="30"></label>
+        <label>Perfil de cuentas<input id="s-profile" maxlength="24" placeholder="vacío = tus sesiones globales"></label>
+        <p id="profile-info" class="caption"></p>
+        <label class="check"><input type="checkbox" id="s-notify"> Notificarme cuando me necesiten</label>
+        <label>Reglas aprobadas (Claude), una por línea<textarea id="s-allow" rows="3" placeholder="Bash(npm run build:*)"></textarea></label>
+        <label>Siempre pasan por mí: «Etiqueta | patrón regex», una por línea<textarea id="s-sensitive" rows="6"></textarea></label>
+        <button>Guardar sala</button>
+        <button type="button" id="delete-room" class="danger">Borrar sala</button>
+      </form>
+    </details>
+    <details><summary>Bitácora de decisiones</summary><div id="log" class="log"></div></details>
+  </aside>
+</div>
+</body></html>

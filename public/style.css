@@ -1,0 +1,38 @@
+:root{color-scheme:light;--ink:#192c26;--muted:#4d645c;--line:#cddbd2;--paper:#f8faf7;--accent:#245743;--warn:#8a4b0c}
+*{box-sizing:border-box}body{margin:0;background:#e9f0e9;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+.shell{display:grid;grid-template-columns:220px minmax(0,1fr) 320px;gap:14px;max-width:1500px;margin:0 auto;padding:14px;height:100dvh}
+.rooms,.side,main{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:14px;overflow:auto}
+main{display:flex;flex-direction:column;min-height:0}
+.eyebrow{font-size:.72rem;letter-spacing:.14em;font-weight:750;margin:0 0 .4rem;color:var(--accent)}
+.badge{display:inline-block;padding:.15rem .6rem;border-radius:999px;background:#e3eee6;font-size:.8rem;font-weight:700;margin-bottom:10px}.badge.live{background:#fdf0ce;color:#6c490d}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.stack{display:flex;flex-direction:column;gap:8px}.stack label{display:flex;flex-direction:column;gap:3px;font-size:.85rem;font-weight:600}
+.check{flex-direction:row!important;align-items:center;gap:6px!important}
+.spacer{flex:1}
+.room-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;margin-top:4px;background:transparent;border-color:transparent}
+.room-item span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.room-item.current{background:#e3eee6;border-color:var(--line)}
+.pill{background:#c0392b;color:#fff;border-radius:999px;padding:0 .45rem;font-size:.75rem;font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:#2e8b57;animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.3}}
+.top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}h1{font-size:1.5rem;letter-spacing:-.03em;margin:0;cursor:text}
+.agents{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chip{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-left:4px solid #638773;border-radius:8px;padding:3px 6px;background:#fff}
+.chip.claude{border-left-color:#98601e}.chip.off{opacity:.5}.chip.orch{box-shadow:0 0 0 2px #e8d79c}.chip small{color:var(--muted)}
+.chip-actions{display:none;gap:2px}.chip:hover .chip-actions,.chip:focus-within .chip-actions{display:flex}
+.mini{padding:0 .35rem;font-size:.75rem}
+.timeline{flex:1;min-height:200px;border:1px solid var(--line);border-radius:12px;overflow:auto;padding:12px;background:#f2f6f0}
+.empty{color:var(--muted);text-align:center;padding-top:60px}
+.message{margin:0 0 9px;padding:8px 12px;border-left:3px solid #638773;border-radius:6px;background:#fff;overflow-wrap:anywhere}
+.message.claude{border-color:#98601e}.message.human{border-color:#426a92;background:#edf4f9}
+.message header{display:flex;gap:8px;align-items:baseline}.message header b{font-size:.85rem}.message header small{color:var(--muted);font-size:.75rem}
+.message div{white-space:pre-wrap}
+.sys{margin:4px 0 9px;font-size:.82rem;color:var(--muted);text-align:center}.sys.approval{color:var(--warn);font-weight:600}
+#composer{padding-top:10px}textarea,select,button,input{font:inherit;border:1px solid var(--line);border-radius:8px;padding:.35rem .6rem;color:var(--ink);background:#fff}
+textarea{width:100%;resize:vertical}#prompt{margin-bottom:6px}
+button{cursor:pointer;font-weight:650}button:disabled{opacity:.55;cursor:not-allowed}#send{background:var(--accent);border-color:var(--accent);color:#fff}
+.danger{color:#a3261b;border-color:#e3b3ad}.quiet{font-size:.82rem;background:transparent;margin-top:12px}
+.caption{font-size:.82rem;color:var(--muted)}.warn{color:var(--warn);font-weight:600;font-size:.85rem}
+details{border-bottom:1px solid var(--line);padding:8px 0}summary{font-weight:700;cursor:pointer}
+.card{border:1px solid #e8c48a;background:#fff8ea;border-radius:10px;padding:8px;margin:8px 0;display:flex;flex-direction:column;gap:6px}.card p{margin:0}
+.log p{font-size:.85rem;margin:6px 0}.log small{color:var(--muted)}
+#new-room input{flex:1;min-width:0}
+:focus-visible{outline:2px solid #356b9b;outline-offset:2px}
+@media(max-width:1000px){.shell{grid-template-columns:1fr;height:auto}.rooms,.side{max-height:none}main{min-height:80dvh}}

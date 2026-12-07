@@ -1,0 +1,151 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import { createApp } from '../server.mjs';
+import { parseReply, codexArgs, claudeArgs, SAFE_BASH } from '../engines.mjs';
+import { Store, buildPrompt, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity } from '../orchestrator.mjs';
+
+const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
+
+async function serve(t, options = {}) {
+  const trial = http.createServer().listen(0, '127.0.0.1'); await once(trial, 'listening');
+  const { port } = trial.address(); await new Promise(r => trial.close(r));
+  const app = (await createApp({ port, notify: () => {}, ...options })).listen(port, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => new Promise(r => { app.close(r); app.closeAllConnections(); }));
+  const origin = 'http://127.0.0.1:' + port;
+  const call = (method, path, body, headers = {}) => fetch(origin + path, { method, headers: { origin, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+  return { origin, call, store: app.store };
+}
+
+test('demo: sala nueva con orquestador, debate multi-turno que termina solo', async t => {
+  const { call, store, origin } = await serve(t);
+  assert.equal((await fetch(origin + '/')).status, 200);
+  const room = await (await call('POST', '/api/rooms', { name: 'Prueba' })).json();
+  assert.deepEqual(room.agents.map(a => a.name), ['Orquestador', 'Codex', 'Claude']);
+  assert.equal((await call('POST', `/api/rooms/${room.id}/messages`, { text: 'Elijan un enfoque' })).status, 200);
+  await wait(store, room.id);
+  const r = store.room(room.id);
+  const speakers = r.messages.filter(m => m.role === 'agent').map(m => m.name);
+  assert.equal(speakers[0], 'Orquestador');
+  assert.ok(speakers.includes('Codex') && speakers.includes('Claude'), speakers.join());
+  assert.match(r.messages.at(-1).text, /^Fin:/);
+  assert.ok(r.messages.filter(m => m.role === 'agent').length <= r.maxTurns);
+});
+
+test('tope de turnos y una vuelta', async t => {
+  const { call, store } = await serve(t);
+  const room = await (await call('POST', '/api/rooms', {})).json();
+  await call('PATCH', '/api/rooms/' + room.id, { maxTurns: 2 });
+  await call('POST', `/api/rooms/${room.id}/messages`, { text: 'hola' });
+  await wait(store, room.id);
+  assert.match(store.room(room.id).messages.at(-1).text, /tope de 2/);
+  const before = store.room(room.id).messages.length;
+  await call('POST', `/api/rooms/${room.id}/messages`, { text: '@Codex y @Claude opinen', mode: 'once' });
+  await wait(store, room.id);
+  const after = store.room(room.id).messages.slice(before + 1).filter(m => m.role === 'agent').map(m => m.name);
+  assert.deepEqual(after, ['Codex', 'Claude']);
+});
+
+test('aprobaciones: lo sensible espera a la persona, lo gris lo decide el orquestador', async t => {
+  const { call, store } = await serve(t);
+  const room = await (await call('POST', '/api/rooms', {})).json();
+  await call('POST', `/api/rooms/${room.id}/messages`, { text: '@Codex borra lo viejo' });
+  await wait(store, room.id);
+  let r = store.room(room.id);
+  const pending = r.log.find(l => l.status === 'pending');
+  assert.ok(pending, 'debe quedar pendiente');
+  assert.deepEqual(pending.sensitive, ['Borrar archivos']);
+  const res = await call('POST', `/api/rooms/${room.id}/approvals/${pending.id}`, { approve: false, note: 'no' });
+  assert.equal(res.status, 200);
+  assert.equal(r.log.find(l => l.id === pending.id).decidedBy, 'Persona');
+  await wait(store, room.id);
+  assert.equal((await call('POST', `/api/rooms/${room.id}/approvals/${pending.id}`, { approve: true })).status, 409);
+
+  await call('POST', `/api/rooms/${room.id}/messages`, { text: '@Claude necesitas permiso para compilar' });
+  await wait(store, room.id);
+  r = store.room(room.id);
+  const gray = r.log.find(l => l.request === 'Bash(npm run build:*)');
+  assert.equal(gray.status, 'approved'); assert.equal(gray.decidedBy, 'Orquestador');
+  assert.ok(r.allow.includes('Bash(npm run build:*)'));
+});
+
+test('sin orquestador, una pregunta a @Persona detiene y notifica', async t => {
+  const notes = [];
+  const store = new Store(null, { notify: (a, b) => notes.push(a + b) });
+  const r = store.createRoom({ preset: false });
+  store.addAgent(r.id, { name: 'Uno', engine: 'claude' });
+  store.reply = async () => 'No sé cuál prefieres, @Persona ¿A o B?';
+  store.post(r.id, { text: 'decidan' });
+  await wait(store, r.id);
+  assert.match(r.messages.at(-1).text, /te hizo una pregunta/);
+  assert.equal(notes.length, 1);
+});
+
+test('detección de eco y [PASO] de todos', async t => {
+  const store = new Store(null);
+  const r = store.createRoom({ preset: false });
+  store.addAgent(r.id, { name: 'A', engine: 'codex' }); store.addAgent(r.id, { name: 'B', engine: 'claude' });
+  store.reply = async () => 'Propongo usar una cola con reintentos y medir la latencia';
+  store.post(r.id, { text: 'x' }); await wait(store, r.id);
+  assert.match(r.messages.at(-1).text, /repitiendo/);
+  store.reply = async () => '[PASO]';
+  store.post(r.id, { text: 'y' }); await wait(store, r.id);
+  assert.match(r.messages.at(-1).text, /nadie tiene más/);
+});
+
+test('validación HTTP y de entradas', async t => {
+  const { origin, call } = await serve(t);
+  const wrongHost = await new Promise((resolve, reject) => http.get(origin + '/', { headers: { Host: 'bad.example' } }, r => { r.resume(); resolve(r.statusCode); }).on('error', reject));
+  assert.equal(wrongHost, 403);
+  assert.equal((await call('POST', '/api/rooms', {}, { origin: 'https://example.com' })).status, 403);
+  assert.equal((await call('POST', '/api/rooms', {}, { 'content-type': 'text/plain' })).status, 415);
+  const room = await (await call('POST', '/api/rooms', {})).json();
+  const bad = [
+    ['POST', `/api/rooms/${room.id}/agents`, { name: 'x y', engine: 'codex' }],
+    ['POST', `/api/rooms/${room.id}/agents`, { name: 'Persona', engine: 'codex' }],
+    ['POST', `/api/rooms/${room.id}/agents`, { name: 'Ok', engine: 'shell' }],
+    ['POST', `/api/rooms/${room.id}/agents`, { name: 'Ok', engine: 'codex', model: 'gpt & calc' }],
+    ['PATCH', `/api/rooms/${room.id}`, { workspace: 'relativa' }],
+    ['PATCH', `/api/rooms/${room.id}`, { maxTurns: 99 }],
+    ['PATCH', `/api/rooms/${room.id}`, { allow: ['Bash(rm -rf / & calc)'] }],
+    ['PATCH', `/api/rooms/${room.id}`, { profile: '../x' }],
+    ['POST', `/api/rooms/${room.id}/messages`, { text: '' }],
+  ];
+  for (const [m, p, b] of bad) assert.equal((await call(m, p, b)).status >= 400, true, JSON.stringify(b));
+  assert.equal((await call('POST', `/api/rooms/${room.id}/agents`, { name: 'Codex', engine: 'codex' })).status, 409);
+  assert.equal((await fetch(origin + '/missing')).status, 404);
+});
+
+test('argumentos de CLI: Codex recibe su modelo; Claude respeta niveles y bloqueos', () => {
+  const c = codexArgs({ model: 'gpt-6.1-sol', effort: 'medium', tools: 'none' });
+  assert.ok(c.includes('-m') && c.includes('gpt-6.1-sol') && c.includes('model_reasoning_effort=medium') && c.includes('features.shell_tool=false'));
+  assert.equal(codexArgs({ tools: 'write' })[codexArgs({ tools: 'write' }).indexOf('--sandbox') + 1], 'workspace-write');
+  assert.ok(!codexArgs({ tools: 'read' }).includes('features.shell_tool=false'));
+  const none = claudeArgs({ tools: 'none' }, 'f.json');
+  assert.equal(none[none.indexOf('--tools') + 1], '');
+  const w = claudeArgs({ tools: 'write', allow: ['Bash(npm install:*)', 'mal & regla'] }, 'f.json');
+  assert.ok(w.includes(SAFE_BASH[0]) && w.includes('Bash(npm install:*)') && !w.includes('mal & regla'));
+  assert.ok(w.includes('Bash(git push:*)'), 'push sigue bloqueado');
+  assert.equal(w.filter(x => x === 'Bash(npm install:*)').length, 1, 'la regla aprobada no se bloquea');
+});
+
+test('prompt con identidad, entorno y reglas', () => {
+  const store = new Store(null, { codex: { model: 'gpt-6.1-sol', effort: 'medium' } });
+  const r = store.createRoom({});
+  const codex = r.agents.find(a => a.engine === 'codex');
+  const p = buildPrompt(r, codex);
+  assert.match(p, /modelo gpt-6\.1-sol/); assert.match(p, /ORQUESTADOR/); assert.match(p, /\[APROBAR:/); assert.match(p, /carpeta temporal/);
+  assert.deepEqual(mentions('hola @codex y @CLAUDE', r.agents).map(a => a.name), ['Codex', 'Claude']);
+  assert.deepEqual(sensitiveMatches(DEFAULT_SENSITIVE, 'hacer git push a main'), ['git push / publicar']);
+  assert.deepEqual(sensitiveMatches(DEFAULT_SENSITIVE, 'Bash(npm run build:*)'), []);
+  assert.ok(similarity('uno dos tres cuatro', 'uno dos tres cuatro') === 1);
+});
+
+test('parseo de respuestas finales', () => {
+  assert.equal(parseReply('codex', '{"type":"item.completed","item":{"type":"reasoning","text":"no"}}\n{"type":"item.completed","item":{"type":"agent_message","text":" final "}}\n{"type":"turn.completed"}'), 'final');
+  assert.throws(() => parseReply('codex', '{"type":"turn.failed"}'));
+  assert.equal(parseReply('claude', '{"subtype":"success","result":" final ","is_error":false}'), 'final');
+  assert.throws(() => parseReply('claude', '{"subtype":"error","result":"no","is_error":true}'));
+});

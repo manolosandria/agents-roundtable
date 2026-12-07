@@ -1,0 +1,84 @@
+{
+ "rooms": [
+  {
+   "id": "97f56f50-9842-4a09-ba09-f9f7aed32063",
+   "name": "General",
+   "createdAt": 1796597290423,
+   "updatedAt": 1796597290424,
+   "workspace": "",
+   "tools": "none",
+   "maxTurns": 6,
+   "profile": "",
+   "notify": true,
+   "allow": [],
+   "sensitive": [
+    {
+     "label": "Borrar archivos",
+     "pattern": "\\bborr|\\belimin|delete|\\brm\\b|\\bdel\\s+/|\\berase\\b|remove-item|rmdir|unlink|git clean|reset --hard|sobrescrib|truncat"
+    },
+    {
+     "label": "git push / publicar",
+     "pattern": "git push|push --force|\\bpush\\b|publica|deploy|despleg|\\brelease\\b|npm publish|\\bmerge\\b|pull request"
+    },
+    {
+     "label": "Instalar paquetes",
+     "pattern": "instal|npm i\\b|yarn add|pnpm add|\\bpip\\b|winget|choco|scoop|cargo add|dependencia"
+    },
+    {
+     "label": "Gastar dinero",
+     "pattern": "\\bpag(o|os|ar|ue)\\b|\\bcompra|dinero|tarjeta|factur|suscrip|\\bcobr|\\$\\s?\\d"
+    },
+    {
+     "label": "Salir a internet",
+     "pattern": "internet|\\bred\\b|\\bweb\\b|curl|wget|webfetch|websearch|descarg|download|https?:|fetch|\\bnpx\\b"
+    },
+    {
+     "label": "Fuera del proyecto",
+     "pattern": "fuera de(l| la) (proyecto|carpeta)|system32|program files|appdata|registro de windows|regedit|\\bhklm|\\bhkcu|\\bsudo\\b|administrador|%userprofile%|~[/\\\\]|\\.\\.[/\\\\]"
+    },
+    {
+     "label": "Credenciales / cuentas",
+     "pattern": "credencial|secret|token|contraseñ|password|api.?key|\\.env\\b|\\bssh\\b|login|inicia\\w* sesi|cuenta (personal|laboral|de trabajo)|\\bgh auth|git config"
+    },
+    {
+     "label": "Mensajes externos",
+     "pattern": "correo|e-?mail|enviar mensaje|slack|whatsapp|tweet|\\bteams\\b|discord"
+    }
+   ],
+   "log": [],
+   "agents": [
+    {
+     "id": "6e1ca006-6078-489d-92f9-2fce445558ba",
+     "name": "Orquestador",
+     "engine": "claude",
+     "model": "",
+     "effort": "",
+     "role": "orchestrator",
+     "active": true,
+     "persona": "Coordinas la mesa: repartes el trabajo, resuelves dudas menores de los demás sin molestar a la persona, decides el siguiente paso y cierras con un resumen breve."
+    },
+    {
+     "id": "c9e1ec31-091c-4d06-b472-85b0c7f34fc6",
+     "name": "Codex",
+     "engine": "codex",
+     "model": "",
+     "effort": "",
+     "role": "member",
+     "persona": "",
+     "active": true
+    },
+    {
+     "id": "30b54cdf-39be-4b19-a548-79b3e22a15b5",
+     "name": "Claude",
+     "engine": "claude",
+     "model": "",
+     "effort": "",
+     "role": "member",
+     "persona": "",
+     "active": true
+    }
+   ],
+   "messages": []
+  }
+ ]
+}
