@@ -309,23 +309,33 @@ function drawSettings() {
 // Carpetas adicionales: se guardan al momento con PATCH { extraFolders }; el error del servidor (400/409) va junto al campo.
 function drawExtra() {
   const list = room.extraFolders || [], busy = !!room.running;
-  el('extra-list').replaceChildren(...list.map(path => {
+  el('extra-list').replaceChildren(...(list.length ? list.map(path => {
     const x = h('button', { type: 'button', className: 'mini', textContent: '✕', title: 'Quitar', ariaLabel: 'Quitar ' + path, disabled: busy });
-    x.onclick = () => saveExtra(list.filter(p => p !== path));
+    x.onclick = () => saveExtra(list.filter(p => p !== path), '✓ Carpeta quitada');
     return h('li', {}, h('code', { textContent: path, title: path }), x);
-  }));
+  }) : [h('li', { className: 'caption none', textContent: 'Ninguna carpeta adicional.' })]));
   el('s-extra').disabled = el('add-extra').disabled = busy || list.length >= 5;
 }
-async function saveExtra(folders) {
-  el('extra-error').textContent = '';
+let extraOkTimer;
+async function saveExtra(folders, okMsg) {
+  el('extra-error').textContent = ''; el('extra-ok').textContent = ''; clearTimeout(extraOkTimer);
   try {
     const upd = await api('PATCH', '/api/rooms/' + room.id, { extraFolders: folders });
-    room.extraFolders = upd.extraFolders; el('s-extra').value = ''; drawExtra(); return true;
+    // El servidor normaliza las rutas (realpath), así que se compara el número, no el texto.
+    // Un servidor anterior a extraFolders responde OK sin la lista: se avisa en vez de fallar en silencio.
+    if (!Array.isArray(upd.extraFolders) || upd.extraFolders.length !== folders.length) {
+      el('extra-error').textContent = 'El servidor no guardó la carpeta. Reinicia la app (puede estar con una versión anterior).';
+      return false;
+    }
+    room.extraFolders = upd.extraFolders; el('s-extra').value = ''; drawExtra();
+    el('extra-ok').textContent = okMsg;
+    extraOkTimer = setTimeout(() => { el('extra-ok').textContent = ''; }, 3000);
+    return true;
   } catch (e) { el('extra-error').textContent = e.message; return false; }
 }
 function addExtra() {
   const path = el('s-extra').value.trim(); if (!path) return el('s-extra').focus();
-  saveExtra([...(room.extraFolders || []), path]);
+  saveExtra([...(room.extraFolders || []), path], '✓ Carpeta añadida');
 }
 el('add-extra').onclick = addExtra;
 el('s-extra').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addExtra(); } }; // sin esto, Enter enviaría «Guardar sala»
