@@ -2,14 +2,132 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server.mjs';
 import { parseReply, codexArgs, claudeArgs, SAFE_BASH } from '../engines.mjs';
-import { Store, buildPrompt, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
+import { Store, buildPrompt, history, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
+
+test('history integra el resumen y solo mensajes posteriores a upTo, incluso tras reset', () => {
+  const store = new Store(null), r = store.createRoom({});
+  const old = store.push(r, { role: 'human', text: 'mensaje antiguo' });
+  r.summary = { text: 'Objetivo acordado', upTo: old.id, at: Date.now() };
+  store.push(r, { role: 'human', text: 'mensaje reciente' });
+  assert.match(history(r), /Resumen de lo anterior:\nObjetivo acordado/);
+  assert.ok(!history(r).includes('mensaje antiguo'));
+  assert.match(history(r), /mensaje reciente/);
+  r.messages.shift(); // El marcador ya no existe después de reiniciar o cargar un archivo antiguo.
+  assert.match(history(r), /mensaje reciente/);
+});
+
+test('compact combina resumen anterior, conserva ocho mensajes y usa Sonnet low sin herramientas', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  const first = store.push(r, { role: 'human', text: 'ya resumido' });
+  r.summary = { text: 'Decisión anterior', upTo: first.id, at: 1 };
+  for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: 'nuevo ' + i });
+  const before = structuredClone(r.messages);
+  store.callCLI = async (agent, options) => {
+    assert.deepEqual(agent, { engine: 'claude', model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.equal(options.tools, 'none');
+    assert.equal(options.workspace, '');
+    assert.equal(options.attachmentsDir, undefined);
+    assert.match(options.prompt, /Decisión anterior/);
+    assert.ok(!options.prompt.includes('nuevo 4'));
+    assert.ok(!options.prompt.includes('ya resumido'));
+    return 'Decisión anterior. Nueva tarea pendiente.';
+  };
+  const result = await store.compact(r.id);
+  assert.equal(result.compacted, 4);
+  assert.equal(r.summary.upTo, before[4].id);
+  assert.deepEqual(r.messages.slice(0, before.length), before);
+  assert.equal(r.messages.at(-1).kind, 'summary');
+  assert.deepEqual(r.messages.at(-1).summary, r.summary);
+  assert.ok(!history(r).includes('nuevo 3'));
+  assert.match(history(r), /nuevo 4/);
+});
+
+test('si compact falla o devuelve un resumen excesivo conserva resumen y mensajes', async () => {
+  for (const outcome of [Error('fallo simulado'), 'x'.repeat(6001)]) {
+    const store = new Store(null, { real: true }), r = store.createRoom({});
+    for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: 'mensaje ' + i });
+    const before = structuredClone(r.messages);
+    store.callCLI = async () => { if (outcome instanceof Error) throw outcome; return outcome; };
+    assert.equal((await store.compact(r.id)).failed, true);
+    assert.equal(r.summary, null);
+    assert.deepEqual(r.messages.slice(0, before.length), before);
+    assert.match(r.messages.at(-1).text, /Se conserva el historial completo/);
+    assert.match(history(r), /mensaje 0/);
+  }
+});
+
+test('compresión automática antes del agente al pasar 30000 caracteres', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  for (let i = 0; i < 12; i++) store.push(r, { role: 'human', text: 'texto '.repeat(600) });
+  let calls = 0;
+  store.callCLI = async () => { calls++; return 'Objetivo y tareas'; };
+  store.reply = async (room, agent, prompt) => {
+    assert.match(prompt, /Resumen de lo anterior:\nObjetivo y tareas/);
+    return '[CONSENSO]';
+  };
+  store.post(r.id, { text: 'continúa' });
+  await wait(store, r.id);
+  assert.equal(calls, 1);
+  assert.ok(r.summary);
+});
+
+test('reset archiva mensajes y resumen antes de vaciar; permite conservar o quitar resumen', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-archive-'));
+  const { store, call } = await serve(t, { archiveDir: dir });
+  const r = store.createRoom({});
+  store.push(r, { role: 'human', text: 'guardar íntegro' });
+  r.summary = { text: 'Resumen previo', upTo: r.messages[0].id, at: 1 };
+  const before = structuredClone(r.messages);
+  assert.equal((await call('POST', `/api/rooms/${r.id}/reset`, {})).status, 200);
+  const files = await readdir(dir);
+  assert.equal(files.length, 1);
+  const archived = JSON.parse(await readFile(join(dir, files[0]), 'utf8'));
+  assert.deepEqual(archived.messages, before);
+  assert.equal(archived.summary.text, 'Resumen previo');
+  assert.equal(r.messages.length, 0);
+  assert.equal(r.summary.text, 'Resumen previo');
+  assert.equal((await call('POST', `/api/rooms/${r.id}/reset`, { keepSummary: false })).status, 200);
+  assert.equal(r.summary, null);
+  assert.equal((await readdir(dir)).length, 2);
+});
+
+test('reset no vacía mensajes cuando falla escribir el archivo', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-archive-fail-'));
+  const blocked = join(dir, 'archivo');
+  await writeFile(blocked, 'no es una carpeta');
+  const { store, call } = await serve(t, { archiveDir: blocked });
+  const r = store.createRoom({});
+  store.push(r, { role: 'human', text: 'no perder' });
+  const before = structuredClone(r.messages);
+  assert.equal((await call('POST', `/api/rooms/${r.id}/reset`, {})).status, 500);
+  assert.deepEqual(r.messages, before);
+});
+
+test('compact y reset devuelven 409 durante turnos y operaciones concurrentes', async t => {
+  const { store, call } = await serve(t);
+  const r = store.createRoom({});
+  store.runs.set(r.id, {});
+  for (const action of ['compact', 'reset']) assert.equal((await call('POST', `/api/rooms/${r.id}/${action}`, {})).status, 409);
+  store.runs.delete(r.id);
+  for (let i = 0; i < 10; i++) store.push(r, { role: 'human', text: 'dato' });
+  store.real = true;
+  let release;
+  store.callCLI = () => new Promise(resolve => { release = resolve; });
+  const pending = store.compact(r.id);
+  assert.equal(store.view(r).running, true);
+  for (const action of ['compact', 'reset']) assert.equal((await call('POST', `/api/rooms/${r.id}/${action}`, {})).status, 409);
+  assert.equal((await call('POST', `/api/rooms/${r.id}/messages`, { text: 'concurrente' })).status, 409);
+  release('Resumen válido');
+  await pending;
+  assert.equal(store.view(r).running, false);
+});
 
 test('acuse visible antes de responder y aviso de respuesta vacía o error', async () => {
   const store = new Store(null), r = store.createRoom({});

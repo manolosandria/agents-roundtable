@@ -9,3 +9,5 @@ data/rooms*.json
 respaldo-*.txt
 # Adjuntos subidos al chat.
 data/uploads/
+# Copias completas previas al reinicio de historial.
+data/archive/

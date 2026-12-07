@@ -38,10 +38,10 @@ async function readJSON(req, limit = LIMIT) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw fail(400, 'JSON inválido.'); }
 }
 
-export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '', uploadsDir = join(ROOT, 'data', 'uploads') } = {}) {
+export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '', uploadsDir = join(ROOT, 'data', 'uploads'), archiveDir = join(ROOT, 'data', 'archive') } = {}) {
   const host = '127.0.0.1:' + port, origin = 'http://' + host;
   const codex = real ? await codexDefaults() : { model: '', effort: '' };
-  const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir, defaultWorkspace, uploadsDir });
+  const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir, defaultWorkspace, uploadsDir, archiveDir });
   await store.load();
   const routes = [
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],
@@ -54,6 +54,8 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
     ['PATCH', /^\/api\/rooms\/([\w-]+)\/agents\/([\w-]+)$/, ([id, aid], b) => store.updateAgent(id, aid, b)],
     ['DELETE', /^\/api\/rooms\/([\w-]+)\/agents\/([\w-]+)$/, ([id, aid]) => (store.removeAgent(id, aid), { ok: true })],
     ['POST', /^\/api\/rooms\/([\w-]+)\/messages$/, ([id], b) => store.post(id, b)],
+    ['POST', /^\/api\/rooms\/([\w-]+)\/compact$/, ([id]) => store.compact(id)],
+    ['POST', /^\/api\/rooms\/([\w-]+)\/reset$/, ([id], b) => store.reset(id, b)],
     ['POST', /^\/api\/rooms\/([\w-]+)\/attachments$/, ([id], b) => store.addUpload(id, b)],
     ['POST', /^\/api\/rooms\/([\w-]+)\/stop$/, ([id]) => (store.stop(id), { ok: true })],
     ['POST', /^\/api\/rooms\/([\w-]+)\/approvals\/([\w-]+)$/, ([id, aid], b) => store.decideByPerson(id, aid, b)],
