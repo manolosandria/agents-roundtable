@@ -2,7 +2,8 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const MESSAGE = 8000;
 const MAX_OUTPUT = 1_000_000;
@@ -41,10 +42,20 @@ export const CATALOG = {
   claude: { 'claude-sonnet-5-5': ['low', 'medium', 'high'], 'claude-opus-5-5': ['low', 'medium', 'high'] },
 };
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
-// Tarea 6b (aprobada por la persona): git local y reversible + node/npm run sin pedir permiso.
-// Push, reset, clean, checkout, borrar, instalar y red siguen en HARD_DENY.
-export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(git switch:*)', 'Bash(git worktree:*)', 'Bash(git stash:*)', 'Bash(git merge:*)', 'Bash(git tag:*)', 'Bash(git rev-parse:*)', 'Bash(git config --get:*)', 'Bash(git rm --cached:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(node:*)', 'Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(node --test:*)'];
-export const HARD_DENY = ['Bash(rm:*)', 'Bash(del:*)', 'Bash(rmdir:*)', 'Bash(Remove-Item:*)', 'Bash(git push:*)', 'Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git checkout:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(winget:*)', 'WebFetch', 'WebSearch'];
+// Aprobado: git local, pruebas y comprobación de sintaxis; node y npm run requieren permiso.
+// Las variantes destructivas de git se bloquean aunque su subcomando esté permitido.
+export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(git switch:*)', 'Bash(git worktree:*)', 'Bash(git stash:*)', 'Bash(git merge:*)', 'Bash(git tag:*)', 'Bash(git rev-parse:*)', 'Bash(git config --get:*)', 'Bash(git rm --cached:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(npm test:*)', 'Bash(node --test:*)', 'Bash(node --check:*)'];
+export const HARD_DENY = ['Bash(rm:*)', 'Bash(del:*)', 'Bash(rmdir:*)', 'Bash(Remove-Item:*)', 'Bash(git push:*)', 'Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git checkout:*)', 'Bash(git branch -D:*)', 'Bash(git branch --delete:*)', 'Bash(git stash drop:*)', 'Bash(git stash clear:*)', 'Bash(git worktree remove:*)', 'Bash(git tag -d:*)', 'Bash(git switch --discard-changes:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(winget:*)', 'WebFetch', 'WebSearch'];
+// Claude distingue ./ (directorio actual) de // (ruta absoluta); en Windows: //C:/... .
+const dataRules = (pattern, tools = ['Read', 'Edit', 'Write']) => tools.map(tool => `${tool}(${pattern})`);
+const appDataPath = '//' + resolve(fileURLToPath(new URL('./data', import.meta.url))).replaceAll('\\', '/').replace(/^\/+/, '');
+// Solo datos internos de esta app: los adjuntos siguen legibles y otros proyectos conservan su data/.
+export const DATA_DENY = [
+  ...dataRules(appDataPath + '/profiles/**'),
+  ...dataRules(appDataPath + '/archive/**'),
+  ...dataRules(appDataPath + '/*.json'),
+  ...dataRules(appDataPath + '/uploads/**', ['Edit', 'Write']),
+];
 export function codexArgs({ model, effort, tools, winSandbox, workspace = '', network = false, images = [] }) {
   return ['-a', 'never',
     ...(tools === 'none' ? ['-c', 'features.shell_tool=false'] : []),
@@ -63,7 +74,10 @@ export function claudeArgs({ model, effort, tools, allow = [], workspace = '', a
     : tools === 'read' ? ['--tools', READ_TOOLS.join(','), '--allowedTools', ...READ_TOOLS, ...extra.filter(r => !r.startsWith('Bash')), '--permission-mode', 'dontAsk']
     : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...SAFE_BASH, ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
   // Bloqueos duros para Claude salvo que la persona/orquestador haya aprobado exactamente esa regla.
-  const deny = tools === 'write' ? HARD_DENY.filter(d => !extra.includes(d)) : [];
+  const deny = [
+    ...(tools === 'write' ? HARD_DENY.filter(d => !extra.includes(d)) : []),
+    ...(tools === 'read' || tools === 'write' ? DATA_DENY : []),
+  ];
   return ['-p', ...(tools === 'none' ? ['--tools', ''] : perm),
     ...(workspace && tools !== 'none' ? ['--add-dir', workspace] : []),
     ...(attachmentsDir ? ['--add-dir', attachmentsDir] : []),

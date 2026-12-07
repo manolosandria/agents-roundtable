@@ -5,8 +5,9 @@ import http from 'node:http';
 import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createApp } from '../server.mjs';
-import { parseReply, codexArgs, claudeArgs, SAFE_BASH } from '../engines.mjs';
+import { parseReply, codexArgs, claudeArgs, SAFE_BASH, DATA_DENY } from '../engines.mjs';
 import { Store, buildPrompt, history, mentions, controlText, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
@@ -418,7 +419,10 @@ test('argumentos de CLI: Codex recibe su modelo; Claude respeta niveles y bloque
   const w = claudeArgs({ tools: 'write', allow: ['Bash(npm install:*)', 'mal & regla'] }, 'f.json');
   assert.ok(w.includes(SAFE_BASH[0]) && w.includes('Bash(npm install:*)') && !w.includes('mal & regla'));
   assert.ok(w.includes('Bash(git push:*)'), 'push sigue bloqueado');
-  for (const r of ['Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(npm run:*)']) assert.ok(w.includes(r), 'tarea 6b: ' + r);
+  for (const r of ['Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git branch:*)', 'Bash(node --test:*)', 'Bash(node --check:*)', 'Bash(npm test:*)']) assert.ok(w.includes(r), 'permitido: ' + r);
+  for (const r of ['Bash(node:*)', 'Bash(npm run:*)']) assert.ok(!w.includes(r), 'requiere aprobación: ' + r);
+  const denied = w.slice(w.indexOf('--disallowedTools') + 1, w.indexOf('--strict-mcp-config'));
+  for (const r of ['Bash(git branch -D:*)', 'Bash(git branch --delete:*)', 'Bash(git stash drop:*)', 'Bash(git stash clear:*)', 'Bash(git worktree remove:*)', 'Bash(git tag -d:*)', 'Bash(git switch --discard-changes:*)']) assert.ok(denied.includes(r), 'destructivo: ' + r);
   for (const d of ['Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git push:*)', 'Bash(npm install:*)']) assert.ok(!SAFE_BASH.includes(d), 'no es seguro: ' + d);
   assert.equal(w.filter(x => x === 'Bash(npm install:*)').length, 1, 'la regla aprobada no se bloquea');
   const cw = codexArgs({ tools: 'write', workspace: 'C:\proy' });
@@ -428,6 +432,28 @@ test('argumentos de CLI: Codex recibe su modelo; Claude respeta niveles y bloque
   assert.equal(kw[kw.indexOf('--add-dir') + 1], 'C:\proy'); assert.equal(kw[kw.indexOf('--permission-mode') + 1], 'acceptEdits');
   assert.ok(!kw.some(x => /bypass|dangerously/i.test(x)));
   assert.ok(!claudeArgs({ tools: 'none', workspace: 'C:\proy' }, 'f.json').includes('--add-dir'));
+});
+
+test('Claude protege datos sensibles de la app sin bloquear adjuntos ni data de otro proyecto', () => {
+  const workspace = join(tmpdir(), 'mesa proyecto');
+  const appData = fileURLToPath(new URL('../data', import.meta.url));
+  const absolute = '//' + appData.replaceAll('\\', '/').replace(/^\/+/, '');
+  const expected = [
+    ...['profiles/**', 'archive/**', '*.json'].flatMap(path => ['Read', 'Edit', 'Write'].map(tool => `${tool}(${absolute}/${path})`)),
+    ...['Edit', 'Write'].map(tool => `${tool}(${absolute}/uploads/**)`),
+  ];
+  assert.deepEqual(DATA_DENY, expected);
+  const attachmentsDir = join(appData, 'uploads', 'sala');
+  for (const tools of ['read', 'write']) {
+    const args = claudeArgs({ tools, workspace, attachmentsDir, allow: [...expected] }, 'f.json');
+    const denied = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--strict-mcp-config'));
+    for (const rule of expected) assert.ok(denied.includes(rule), `${tools}: aprobación no elimina ${rule}`);
+    assert.deepEqual(denied.filter(rule => /^(Read|Edit|Write)\(/.test(rule)), expected, 'solo se bloquean rutas sensibles de la app');
+    assert.deepEqual(denied.filter(rule => rule.startsWith('Read(')), expected.filter(rule => rule.startsWith('Read(')), 'ningún bloqueo de lectura cubre uploads ni el otro proyecto');
+    assert.deepEqual(args.filter((value, i) => args[i - 1] === '--add-dir'), [workspace, attachmentsDir]);
+    assert.ok(!denied.some(rule => rule.includes('./data/') || rule.includes(workspace.replaceAll('\\', '/'))));
+    assert.ok(denied.includes('mcp__*'));
+  }
 });
 
 test('sala sin carpeta usa la raíz del proyecto', () => {
