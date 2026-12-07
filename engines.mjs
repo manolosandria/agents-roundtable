@@ -122,6 +122,55 @@ export function usageFrom(engine, event) {
   return normalizeUsage({ input, cached, output: count(u.output_tokens), costUsd: event.total_cost_usd });
 }
 
+const record = v => v && typeof v === 'object' && !Array.isArray(v);
+const percent = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100 ? v : null;
+const epochMs = v => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return null;
+  const ms = Math.round(v > 1e11 ? v : v * 1000);
+  return ms <= 8.64e15 ? ms : null;
+};
+// Solo campos de telemetría conocidos; nunca se busca dentro de mensajes o resultados de herramientas.
+export function limitsFrom(engine, ev, measuredAt = Date.now()) {
+  if (!record(ev)) return null;
+  if (engine === 'codex') {
+    const value = ev.rate_limits ?? (ev.type === 'event_msg' && ev.payload?.type === 'token_count' ? ev.payload.rate_limits : null);
+    if (!record(value) || (value.limit_id != null && value.limit_id !== 'codex')) return null;
+    const window = v => {
+      if (!record(v)) return null;
+      const usedPercent = percent(v.used_percent);
+      const windowMinutes = Number.isSafeInteger(v.window_minutes) && v.window_minutes > 0 ? v.window_minutes : null;
+      const resetsAt = epochMs(v.resets_at);
+      return usedPercent === null && windowMinutes === null && resetsAt === null ? null : { usedPercent, windowMinutes, resetsAt };
+    };
+    const primary = window(value.primary), secondary = window(value.secondary);
+    return primary || secondary ? { primary, secondary, measuredAt, source: 'stdout' } : null;
+  }
+  if (engine !== 'claude' || ev.type !== 'rate_limit_event') return null;
+  const value = ev.rate_limit_info;
+  if (!record(value)) return null;
+  const status = typeof value.status === 'string' && /^[a-z_]{1,64}$/.test(value.status) ? value.status : null;
+  const slot = { five_hour: 'primary', seven_day: 'secondary' }[value.rateLimitType];
+  if (slot !== 'primary' && slot !== 'secondary') return null;
+  const resetsAt = epochMs(value.resetsAt);
+  // utilization, cuando existe, es una fracción; no se deduce un porcentaje del estado.
+  const fraction = typeof value.utilization === 'number' && value.utilization >= 0 && value.utilization <= 1 ? value.utilization * 100 : null;
+  const usedPercent = percent(value.usedPercent) ?? percent(value.used_percent) ?? fraction;
+  return { [slot]: { usedPercent, windowMinutes: slot === 'primary' ? 300 : 10080,
+    resetsAt, status, measuredAt }, status, measuredAt };
+}
+
+export function unknownClaudeWindowShape(ev) {
+  if (ev?.type !== 'rate_limit_event' || !record(ev.rate_limit_info)) return null;
+  const type = ev.rate_limit_info.rateLimitType;
+  return typeof type === 'string' && /^[a-z0-9_]{1,64}$/.test(type)
+    && type !== 'five_hour' && type !== 'seven_day' ? { type } : null;
+}
+
+export function cliEventShape(ev) {
+  if (!record(ev)) return null;
+  return { type: typeof ev.type === 'string' ? ev.type.slice(0, 80) : null, keys: Object.keys(ev).slice(0, 128).map(k => k.slice(0, 80)) };
+}
+
 export function parseReply(engine, stdout) {
   if (engine === 'claude') {
     // Con stream-json hay muchas líneas; vale la última de tipo "result" (o la única, en el formato json clásico).
@@ -193,7 +242,7 @@ export function progressFrom(engine, ev, state) {
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000, onProgress = null }) {
+export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   let usage = null;
   try {
@@ -233,6 +282,16 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], n
         if (!l.trim()) return;
         let ev = null; try { ev = JSON.parse(l); } catch {}
         usage = usageFrom(agent.engine, ev) || usage;
+        const limits = limitsFrom(agent.engine, ev);
+        if (limits && onLimits) try { onLimits(agent.engine, limits); } catch {}
+        if (agent.engine === 'codex' && onEventShape) {
+          const shape = cliEventShape(ev);
+          if (shape) try { onEventShape(shape); } catch {}
+        }
+        if (agent.engine === 'claude' && onEventShape) {
+          const shape = unknownClaudeWindowShape(ev);
+          if (shape) try { onEventShape(shape); } catch {}
+        }
         if (ev === null || keepLine(ev)) {
           if ((kept += l.length) > MAX_OUTPUT) return stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.'));
           pieces.push(l);

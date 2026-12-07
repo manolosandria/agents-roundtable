@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { Store } from './orchestrator.mjs';
+import { LimitsStore } from './limits.mjs';
 import { codexDefaults, ENGINES, EFFORTS, TOOL_LEVELS, SAFE_BASH, HARD_DENY } from './engines.mjs';
 export { parseReply } from './engines.mjs';
 
@@ -38,12 +39,19 @@ async function readJSON(req, limit = LIMIT) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw fail(400, 'JSON inválido.'); }
 }
 
-export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '', uploadsDir = join(ROOT, 'data', 'uploads'), archiveDir = join(ROOT, 'data', 'archive') } = {}) {
+export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '', uploadsDir = join(ROOT, 'data', 'uploads'), archiveDir = join(ROOT, 'data', 'archive'), limitsFile = real ? join(ROOT, 'data', 'limits.json') : null, limitsDebugFile = real ? join(ROOT, 'data', 'limits-debug.jsonl') : null } = {}) {
   const host = '127.0.0.1:' + port, origin = 'http://' + host;
   const codex = real ? await codexDefaults() : { model: '', effort: '' };
   const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir, defaultWorkspace, uploadsDir, archiveDir });
   await store.load();
+  const limits = new LimitsStore(limitsFile, limitsDebugFile, event => {
+    for (const fn of store.listeners.get('*') || []) fn(event);
+  });
+  await limits.load();
+  store.onLimits = (engine, value) => limits.update(engine, value);
+  store.onEventShape = shape => limits.debug(shape);
   const routes = [
+    ['GET', /^\/api\/limits$/, () => limits.value],
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],
     ['GET', /^\/api\/rooms$/, () => [...store.rooms.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(r => store.summary(r))],
     ['POST', /^\/api\/rooms$/, (_, b) => store.view(store.createRoom(b))],
@@ -107,6 +115,7 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
     send(404, { error: 'No encontrado.' });
   });
   server.store = store;
+  server.limits = limits;
   return server;
 }
 
@@ -120,6 +129,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!app.store.rooms.size) app.store.createRoom({ name: 'General' });
   app.on('error', e => { console.error('No se pudo abrir el servidor:', e.code); process.exitCode = 1; })
     .listen(port, '127.0.0.1', () => console.log('Mesa de Agentes · ' + (real ? 'MODO REAL' : 'DEMO') + ' · http://127.0.0.1:' + port + (real && app.store.codex.model ? ' · Codex: ' + app.store.codex.model : '')));
-  const bye = async () => { await app.store.flush(); process.exit(0); };
+  const bye = async () => { await app.store.flush(); await app.limits.flush(); process.exit(0); };
   process.on('SIGINT', bye); process.on('SIGTERM', bye);
 }

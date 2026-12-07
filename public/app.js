@@ -89,6 +89,46 @@ function drawUsage() {
       h('span', { textContent: (warn ? '⚠ ' : '') + name }), h('span', { textContent: tok(num(e.input) + num(e.output)) })));
   }
 }
+// --- límites de cuenta (globales, iguales en todas las salas) --------------
+// Regla: un % medido sirve como mínimo hasta resetsAt; pasado resetsAt no vale. Lo que falta no se pinta como 0.
+let limits = null;
+const ago = ms => ms < 60e3 ? 'ahora' : ms < 3600e3 ? `hace ${Math.round(ms / 60e3)} min` : ms < 172800e3 ? `hace ${Math.round(ms / 3600e3)} h` : `hace ${Math.round(ms / 86400e3)} d`;
+const when = t => (t - Date.now() > 86400e3 ? new Date(t).toLocaleDateString('es-MX', { weekday: 'short' }) + ' ' : '') + time(t);
+const STATUS = { allowed: 'disponible', allowed_warning: 'cerca del límite', rejected: 'límite alcanzado' };
+function windowView(w, fallbackAt, now) {
+  if (!w) return { cls: 'none', pct: null, text: 'sin datos' };
+  if (Number.isFinite(w.resetsAt) && w.resetsAt <= now) return { cls: 'none', pct: null, text: 'ventana reiniciada, sin medir' };
+  const at = Number.isFinite(w.measuredAt) ? w.measuredAt : fallbackAt;
+  const old = !Number.isFinite(at) || now - at > 120e3;
+  const reset = Number.isFinite(w.resetsAt) ? ' · reinicia ' + when(w.resetsAt) : '';
+  const st = w.status ? STATUS[w.status] || w.status : '';
+  const cls = (w.status === 'rejected' ? 'red' : w.status === 'allowed_warning' ? 'amber' : '') + (old ? ' old' : '');
+  if (!Number.isFinite(w.usedPercent)) return { cls, pct: null, text: (st || 'sin %') + reset };
+  const p = Math.round(w.usedPercent);
+  return { cls: cls || (p >= 90 ? 'red' : p >= 75 ? 'amber' : ''), pct: w.usedPercent, text: (old ? '≥ ' : '') + p + ' %' + reset };
+}
+function drawLimits() {
+  const box = el('limits');
+  if (!limits) { box.hidden = true; return; }
+  box.hidden = false;
+  const now = Date.now();
+  for (const [engine, name] of [['codex', 'Codex'], ['claude', 'Claude']]) {
+    const v = limits[engine] || {}, fig = el('lim-' + engine);
+    const a = windowView(v.primary, v.measuredAt, now), b = windowView(v.secondary, v.measuredAt, now);
+    const ring = (r, view, extra) => `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-bg"/>` +
+      (view.pct == null ? '' : `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-arc ${extra} ${view.cls}" stroke-dasharray="${Math.min(Math.max(view.pct, 0), 100).toFixed(2)} 100" stroke-dashoffset="25"/>`);
+    const center = a.pct == null ? '—' : (a.text.startsWith('≥') ? '≥' : '') + Math.round(a.pct) + '%';
+    const measured = Number.isFinite(v.measuredAt) ? 'medido ' + ago(now - v.measuredAt) : 'nunca medido';
+    fig.className = 'lim' + (a.pct == null && b.pct == null ? ' empty' : '');
+    fig.title = `${name} · 5 h: ${a.text} · semana: ${b.text} · ${measured}`;
+    fig.innerHTML = `<div class="donut-wrap small"><svg viewBox="0 0 42 42" class="donut" aria-hidden="true">${ring(15.9155, a, 'outer')}${ring(10.5, b, 'inner')}</svg><b class="donut-pct"></b></div><figcaption><b></b><span></span><span></span><small></small></figcaption>`;
+    fig.querySelector('.donut-pct').textContent = center;
+    const [n, s1, s2, m] = fig.querySelectorAll('figcaption > *');
+    n.textContent = name; s1.textContent = '5 h: ' + a.text; s2.textContent = 'Semana: ' + b.text; m.textContent = measured;
+  }
+}
+setInterval(drawLimits, 60e3); // actualiza «hace…» y caduca ventanas reiniciadas
+
 async function refreshRoom() { if (room) { room = await api('GET', '/api/rooms/' + room.id); drawApprovals(); loadRooms(); } }
 
 // --- dibujo --------------------------------------------------------------
@@ -404,9 +444,11 @@ try {
   globalSource.onmessage = e => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'notify') browserNotify(ev.title, ev.body);
+    if (ev.type === 'limits') { limits = ev.limits; drawLimits(); return; }
     if (room && ev.roomId === room.id) onEvent(ev);
     else if (ev.type === 'status') loadRooms();
   };
+  api('GET', '/api/limits').then(v => { limits = v; drawLimits(); }).catch(() => {});
   await loadRooms();
   const last = localStorage.getItem('mesa-room');
   const pick = rooms.find(r => r.id === last) || rooms[0];

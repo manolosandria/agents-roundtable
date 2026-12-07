@@ -646,7 +646,7 @@ export class Store {
     try {
       await prev;
       if (options.signal.aborted) throw fail(499, 'Cancelado.');
-      return await invokeCLI(agent, options);
+      return await invokeCLI(agent, { ...options, onLimits: this.onLimits, onEventShape: this.onEventShape });
     } finally { release(); }
   }
   profileDirs(r) {
