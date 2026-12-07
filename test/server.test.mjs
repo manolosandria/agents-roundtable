@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server.mjs';
 import { parseReply, codexArgs, claudeArgs, SAFE_BASH } from '../engines.mjs';
-import { Store, buildPrompt, history, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
+import { Store, buildPrompt, history, mentions, controlText, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
 
@@ -212,6 +212,41 @@ test('Opus, high y cuarto miembro esperan aprobación humana; denegar no crea ag
     store.decide(r, entry, variant !== 'high', 'Persona');
     assert.equal(r.agents.length, before + (variant !== 'high' ? 1 : 0));
   }
+});
+
+test('aprobar una invocación que ya no es válida la rechaza con motivo y aviso', async t => {
+  const { store, call } = await serve(t);
+  const r = store.createRoom({}), before = r.agents.length;
+  store.agentCommands(r, { queue: [] }, r.agents[0], '[INVOCAR nombre=Nuevo rol="Revisar" cli=claude modelo=claude-sonnet-5-5 esfuerzo=high]');
+  const entry = r.log.at(-1);
+  assert.equal(entry.status, 'pending');
+  entry.action.spec.modelo = 'modelo-retirado';
+  store.kick = () => {}; // Solo se verifica la decisión, sin lanzar otro debate.
+  const response = await call('POST', `/api/rooms/${r.id}/approvals/${entry.id}`, { approve: true, note: 'Adelante' });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, 'denied');
+  assert.equal(entry.status, 'denied');
+  assert.equal(entry.reason, 'Modelo, motor o esfuerzo fuera del catálogo.');
+  assert.equal(entry.decidedBy, 'Persona');
+  assert.ok(entry.decidedAt);
+  assert.equal(entry.invokedAgentId, undefined);
+  assert.deepEqual(entry.grantedRules, []);
+  assert.equal(r.agents.length, before);
+  assert.ok(r.messages.some(m => m.kind === 'approval' && m.approvalId === entry.id && m.text === 'Invocación rechazada: ' + entry.reason));
+  assert.match(r.messages.at(-1).text, /^Rechazado:/);
+  assert.equal((await call('POST', `/api/rooms/${r.id}/approvals/${entry.id}`, { approve: true })).status, 409);
+});
+
+test('controlText elimina roles entre comillas con apóstrofos y conserva controles externos', () => {
+  const command = `[INVOCAR nombre=Front rol="it's @Persona [APROBAR: ejemplo]" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]`;
+  const controls = controlText(command + '\n@Codex [APROBAR: Bash(node:*)]');
+  assert.ok(!controls.includes('Persona'));
+  assert.ok(!controls.includes('ejemplo'));
+  assert.ok(!controls.includes("it's"));
+  assert.match(controls, /@Codex \[APROBAR: Bash\(node:\*\)\]/);
+  const store = new Store(null), r = store.createRoom({});
+  store.agentCommands(r, { queue: [] }, r.agents[0], command);
+  assert.equal(r.agents.find(a => a.name === 'Front').persona, "it's @Persona [APROBAR: ejemplo]");
 });
 
 test('red apagada por defecto, API booleana y aprobación humana explícita', async t => {

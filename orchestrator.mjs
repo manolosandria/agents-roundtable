@@ -471,9 +471,15 @@ export class Store {
     return 'continue';
   }
   decide(r, entry, approve, by, reason = '') {
+    let invocationError;
     if (approve && entry.action?.type === 'invoke') {
-      const a = this.invocation(r, entry.action.spec, true);
-      entry.invokedAgentId = a.id;
+      try {
+        const a = this.invocation(r, entry.action.spec, true);
+        entry.invokedAgentId = a.id;
+      } catch (e) {
+        approve = false;
+        reason = invocationError = e.message;
+      }
     }
     entry.status = approve ? 'approved' : 'denied'; entry.decidedBy = by; entry.decidedAt = Date.now(); if (reason) entry.reason = reason;
     entry.grantedRules = [];
@@ -482,6 +488,7 @@ export class Store {
       if (!r.allow.includes(rule)) { r.allow.push(rule); entry.grantedRules.push(rule); }
     }
     this.changed(r);
+    if (invocationError) this.push(r, { role: 'system', kind: 'approval', approvalId: entry.id, text: 'Invocación rechazada: ' + invocationError });
   }
   decideByPerson(roomId, approvalId, { approve, note = '' }) {
     if (this.maintenance.has(roomId)) throw fail(409, 'Se está procesando el historial.');
@@ -490,7 +497,7 @@ export class Store {
     if (entry.status !== 'pending') throw fail(409, 'Esa solicitud ya se decidió.');
     note = String(note ?? '').slice(0, 1000).trim();
     this.decide(r, entry, !!approve, 'Persona', note);
-    this.push(r, { role: 'human', name: 'Tú', text: (approve ? 'Aprobado' : 'Rechazado') + ': «' + entry.request + '».' + (entry.grantedRules.length ? ' Reglas añadidas: ' + entry.grantedRules.join(', ') + '.' : '') + (note ? ' ' + note : '') });
+    this.push(r, { role: 'human', name: 'Tú', text: (entry.status === 'approved' ? 'Aprobado' : 'Rechazado') + ': «' + entry.request + '».' + (entry.grantedRules.length ? ' Reglas añadidas: ' + entry.grantedRules.join(', ') + '.' : '') + (note ? ' ' + note : '') });
     const a = r.agents.find(x => x.id === entry.agentId && x.active);
     this.kick(r, 'discuss', [...(entry.invokedAgentId ? [entry.invokedAgentId] : []), ...(a ? [a.id] : [])]);
     return entry;
