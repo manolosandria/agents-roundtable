@@ -10,14 +10,23 @@ async function api(method, path, body) {
   return out;
 }
 let lastPending = 0, lastRoomId = null;
-function showTab(name) {
+const narrow = matchMedia('(max-width:1000px)');
+function showTab(name) { // name = null: todo cerrado (solo en pantallas estrechas)
   for (const t of document.querySelectorAll('.tabs [role=tab]')) {
     const on = t.dataset.tab === name;
-    t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1;
+    t.setAttribute('aria-selected', on); t.tabIndex = on || (!name && t.dataset.tab === 'approvals') ? 0 : -1;
     el('panel-' + t.dataset.tab).hidden = !on;
   }
 }
-for (const t of document.querySelectorAll('.tabs [role=tab]')) t.onclick = () => showTab(t.dataset.tab);
+for (const t of document.querySelectorAll('.tabs [role=tab]')) {
+  t.onclick = () => showTab(narrow.matches && t.getAttribute('aria-selected') === 'true' ? null : t.dataset.tab);
+}
+narrow.onchange = () => showTab(narrow.matches ? null : 'approvals');
+if (narrow.matches) showTab(null);
+el('rooms-toggle').onclick = () => {
+  const open = el('room-list').parentElement.classList.toggle('open');
+  el('rooms-toggle').setAttribute('aria-expanded', open); el('rooms-toggle').textContent = open ? 'Salas ▴' : 'Salas ▾';
+};
 const status = msg => { el('status').textContent = msg || ''; };
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { status(e.message); } };
 const time = t => new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
@@ -25,6 +34,7 @@ const time = t => new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', min
 // --- salas ---------------------------------------------------------------
 async function loadRooms() {
   rooms = await api('GET', '/api/rooms');
+  el('rooms-current').textContent = rooms.find(r => r.id === room?.id)?.name || 'Salas';
   const nav = el('room-list'); nav.replaceChildren();
   for (const r of rooms) {
     const b = h('button', { type: 'button', className: 'room-item' + (room?.id === r.id ? ' current' : '') },
@@ -37,6 +47,8 @@ async function loadRooms() {
 }
 async function openRoom(id) {
   room = await api('GET', '/api/rooms/' + id);
+  pendingFiles = []; drawAttachments();
+  el('room-list').parentElement.classList.remove('open'); el('rooms-toggle').textContent = 'Salas ▾'; el('rooms-toggle').setAttribute('aria-expanded', 'false');
   localStorage.setItem('mesa-room', id);
   source?.close();
   source = new EventSource('/api/rooms/' + id + '/events');
@@ -85,6 +97,7 @@ function drawTimeline() {
   if (!room.messages.length) log.append(h('p', { className: 'empty', textContent: 'Sala vacía. Tú abres la conversación.' }));
   for (const m of room.messages) drawMessage(m, false);
   log.scrollTop = log.scrollHeight;
+  requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
 }
 function drawMessage(m, live) {
   const log = el('timeline');
@@ -95,7 +108,7 @@ function drawMessage(m, live) {
   else if (m.kind === 'pass') node = h('p', { className: 'sys', textContent: m.name + ' pasó.' });
   else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) },
     h('header', {}, h('b', { textContent: m.name }), h('small', { textContent: (m.engine ? ENG[m.engine] + (m.model ? ' · ' + m.model : '') + ' · ' : '') + time(m.at) })),
-    h('div', { textContent: m.text }));
+    h('div', { textContent: m.text }), attachmentsView(m));
   log.append(node);
   if (!live || stick) log.scrollTop = log.scrollHeight;
 }
@@ -158,9 +171,74 @@ el('room-name').ondblclick = guard(async () => {
 });
 el('composer').onsubmit = guard(async e => {
   e.preventDefault();
-  const text = el('prompt').value.trim(); if (!text) return el('prompt').focus();
-  await api('POST', `/api/rooms/${room.id}/messages`, { text, mode: el('mode-select').value });
-  el('prompt').value = ''; status('');
+  if (pendingFiles.some(f => f.uploading)) return status('Espera a que terminen de subirse los adjuntos.');
+  const files = pendingFiles.filter(f => f.id);
+  const text = el('prompt').value.trim() || (files.length ? '(adjuntos)' : ''); if (!text) return el('prompt').focus();
+  await api('POST', `/api/rooms/${room.id}/messages`, { text, mode: el('mode-select').value, ...(files.length ? { attachments: files.map(f => f.id) } : {}) });
+  el('prompt').value = ''; pendingFiles = []; drawAttachments(); status('');
+});
+
+// --- adjuntos ----------------------------------------------------------------
+const MAX_FILE = 10 * 1024 * 1024;
+let pendingFiles = []; // { name, type, size, id?, url?, uploading? }
+const attUrl = (roomId, id) => `/api/rooms/${roomId}/attachments/${encodeURIComponent(id)}`;
+const toBase64 = file => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).slice(String(r.result).indexOf(',') + 1));
+  r.onerror = () => fail(Error('No se pudo leer ' + file.name));
+  r.readAsDataURL(file);
+});
+function drawAttachments() {
+  const box = el('attach-list'); box.replaceChildren();
+  for (const f of pendingFiles) {
+    const x = h('button', { type: 'button', className: 'mini', textContent: '✕', title: 'Quitar', ariaLabel: 'Quitar ' + f.name });
+    x.onclick = () => { pendingFiles = pendingFiles.filter(p => p !== f); drawAttachments(); };
+    box.append(h('div', { className: 'att' + (f.uploading ? ' up' : ''), title: f.name },
+      f.preview ? h('img', { src: f.preview, alt: '' }) : null,
+      h('span', { textContent: f.uploading ? 'Subiendo… ' + f.name : f.name }), x));
+  }
+}
+async function addFiles(list) {
+  const rid = room?.id; if (!rid) return;
+  for (const file of list) {
+    const name = file.name || ('captura.' + ((file.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '')));
+    if (file.size > MAX_FILE) { status(`«${name}» pesa más de 10 MB y no se adjuntó.`); continue; }
+    const f = { name, type: file.type || 'application/octet-stream', size: file.size, uploading: true, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null };
+    pendingFiles.push(f); drawAttachments();
+    try {
+      const out = await api('POST', `/api/rooms/${rid}/attachments`, { name, type: f.type, data: await toBase64(file) });
+      f.id = out.id; f.uploading = false;
+    } catch (e) { pendingFiles = pendingFiles.filter(p => p !== f); status('No se subió «' + name + '»: ' + e.message); }
+    if (room?.id !== rid) return; // cambiaste de sala: la lista ya se vació
+    drawAttachments();
+  }
+}
+function attachmentsView(m) {
+  if (!m.attachments?.length) return null;
+  const box = h('div', { className: 'atts' });
+  for (const a of m.attachments) {
+    const att = typeof a === 'string' ? { id: a, name: a, type: '' } : a;
+    const url = attUrl(room.id, att.id);
+    box.append(att.type?.startsWith('image/')
+      ? h('a', { href: url, target: '_blank', rel: 'noopener', title: att.name }, h('img', { src: url, alt: att.name, loading: 'lazy' }))
+      : h('a', { href: url, target: '_blank', rel: 'noopener', textContent: '📎 ' + att.name }));
+  }
+  return box;
+}
+el('attach-btn').onclick = () => el('attach-input').click();
+el('attach-input').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+el('prompt').onpaste = e => {
+  // items cubre capturas (Win+Shift+S, «Copiar imagen» del navegador) que a veces no llegan en .files
+  const cd = e.clipboardData; if (!cd) return;
+  let files = [...(cd.files || [])];
+  if (!files.length) files = [...(cd.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
+  if (files.length) { e.preventDefault(); addFiles(files); }
+};
+for (const ev of ['dragenter', 'dragover']) el('composer').addEventListener(ev, e => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); el('composer').classList.add('drag'); } });
+el('composer').addEventListener('dragleave', e => { if (!el('composer').contains(e.relatedTarget)) el('composer').classList.remove('drag'); });
+el('composer').addEventListener('drop', e => {
+  el('composer').classList.remove('drag');
+  if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles([...e.dataTransfer.files]); }
 });
 el('prompt').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) el('composer').requestSubmit(); };
 el('stop').onclick = guard(() => api('POST', `/api/rooms/${room.id}/stop`));

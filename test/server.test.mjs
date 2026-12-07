@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from '../server.mjs';
 import { parseReply, codexArgs, claudeArgs, SAFE_BASH } from '../engines.mjs';
-import { Store, buildPrompt, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules } from '../orchestrator.mjs';
+import { Store, buildPrompt, mentions, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
 
@@ -290,4 +293,34 @@ test('parseo de respuestas finales', () => {
   assert.throws(() => parseReply('codex', '{"type":"turn.failed"}'));
   assert.equal(parseReply('claude', '{"subtype":"success","result":" final ","is_error":false}'), 'final');
   assert.throws(() => parseReply('claude', '{"subtype":"error","result":"no","is_error":true}'));
+});
+
+test('adjuntos: subir, servir, adjuntar al mensaje y aislar por sala', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-up-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { call, store, origin } = await serve(t, { uploadsDir: dir });
+  const a = await (await call('POST', '/api/rooms', { name: 'A' })).json();
+  const b = await (await call('POST', '/api/rooms', { name: 'B' })).json();
+  const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+  const res = await call('POST', `/api/rooms/${a.id}/attachments`, { name: '..\\..\\evil<>.png', type: 'image/png', data: png });
+  assert.equal(res.status, 200);
+  const up = await res.json();
+  assert.equal(up.name, 'evil__.png');
+  const path = store.upload(a.id, up.id).path;
+  assert.ok(path.startsWith(join(dir, a.id)), path);
+  const got = await fetch(origin + `/api/rooms/${a.id}/attachments/${up.id}`);
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await fetch(origin + `/api/rooms/${b.id}/attachments/${up.id}`)).status, 404);
+  assert.equal((await call('POST', `/api/rooms/${b.id}/messages`, { text: 'x', mode: 'note', attachments: [up.id] })).status, 400);
+  const msg = await (await call('POST', `/api/rooms/${a.id}/messages`, { text: 'mira', mode: 'note', attachments: [up.id] })).json();
+  assert.deepEqual(msg.attachments.map(x => x.name), ['evil__.png']);
+  assert.ok(buildPrompt(store.room(a.id), store.room(a.id).agents[0]).includes('evil__.png → ' + path));
+  const txt = await (await call('POST', `/api/rooms/${a.id}/attachments`, { name: 'n.html', type: 'text/html', data: Buffer.from('<b>').toString('base64') })).json();
+  const dl = await fetch(origin + `/api/rooms/${a.id}/attachments/${txt.id}`);
+  assert.equal(dl.headers.get('content-type'), 'application/octet-stream');
+  assert.match(dl.headers.get('content-disposition'), /^attachment/);
+  const big = Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64');
+  assert.equal((await call('POST', `/api/rooms/${a.id}/attachments`, { name: 'big.bin', data: big })).status, 413);
+  assert.equal(safeName('CON.txt'), 'archivo_CON.txt');
 });

@@ -4,6 +4,7 @@
 <body>
 <div class="shell">
   <aside class="rooms">
+    <div class="rooms-bar"><b id="rooms-current">Salas</b><button type="button" id="rooms-toggle" aria-expanded="false" aria-controls="room-list">Salas ▾</button></div>
     <p class="eyebrow">MESA DE AGENTES</p>
     <span id="mode" class="badge">Comprobando…</span>
     <form id="new-room" class="row"><input id="new-room-name" maxlength="60" placeholder="Nueva sala"><button>+</button></form>
@@ -21,6 +22,7 @@
     <section id="timeline" class="timeline" role="log" aria-label="Conversación"></section>
 
     <form id="composer">
+      <div id="attach-list" class="attach-list"></div>
       <textarea id="prompt" rows="3" maxlength="8000" placeholder="Escribe. Usa @Nombre para dirigirte a un agente, @todos para todos. Puedes escribir aunque estén debatiendo."></textarea>
       <div class="row controls">
         <select id="mode-select" title="Cómo responden">
@@ -28,6 +30,7 @@
           <option value="once">Una vuelta (cada uno una vez)</option>
           <option value="note">Solo anotar</option>
         </select>
+        <button type="button" id="attach-btn" title="Adjuntar archivos o imágenes (también puedes pegar o arrastrar)" aria-label="Adjuntar">📎</button><input type="file" id="attach-input" multiple hidden>
         <button id="send" type="submit">Enviar</button>
         <button type="button" id="stop" hidden>Detener</button>
         <span class="spacer"></span>

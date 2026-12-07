@@ -7,3 +7,5 @@ data/rooms*.json
 !data/rooms-demo.json
 # Respaldos de conversaciones: contienen el historial completo.
 respaldo-*.txt
+# Adjuntos subidos al chat.
+data/uploads/

@@ -1,10 +1,17 @@
 // Salas, agentes, debate multi-turno, orquestador, aprobaciones y bitácora.
-import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
-import { dirname, isAbsolute } from 'node:path';
+import { readFile, writeFile, rename, mkdir, stat, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, CATALOG, WORKSPACE_PATH, invokeCLI, demoReply } from './engines.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+export const MAX_UPLOAD = 10 * 1024 * 1024;
+// Solo el último segmento, sin caracteres reservados de Windows ni nombres de dispositivo.
+export function safeName(name) {
+  let n = String(name ?? '').split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100);
+  if (!n || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(n)) n = 'archivo' + (n ? '_' + n : '');
+  return n;
+}
 const NAME = /^[\p{L}\p{N}_-]{1,24}$/u;
 export const PROFILE = /^[a-z0-9_-]{1,24}$/;
 const CONTEXT_CHARS = 48000;           // historial que viaja a cada agente
@@ -83,8 +90,8 @@ function cleanAgent(input, room, partial = false) {
 // --- almacén -------------------------------------------------------------
 export class Store {
   // defaultWorkspace: carpeta de trabajo de las salas sin carpeta propia (la raíz del proyecto, calculada al arrancar).
-  constructor(file, { real = false, codex = {}, notify = () => {}, profilesDir = '', defaultWorkspace = '' } = {}) {
-    Object.assign(this, { file, real, codex, notifyHook: notify, profilesDir, defaultWorkspace });
+  constructor(file, { real = false, codex = {}, notify = () => {}, profilesDir = '', defaultWorkspace = '', uploadsDir = '' } = {}) {
+    Object.assign(this, { file, real, codex, notifyHook: notify, profilesDir, defaultWorkspace, uploadsDir });
     this.rooms = new Map(); this.runs = new Map(); this.listeners = new Map();
     this.saving = null; this.dirty = false;
     this.cliQueue = Promise.resolve();   // una llamada a CLI a la vez entre todas las salas
@@ -111,7 +118,7 @@ export class Store {
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
   }
   async flush() { while (this.saving) await this.saving; }
-  blank() { return { workspace: '', tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [] }; }
+  blank() { return { workspace: '', tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
   effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
@@ -166,7 +173,34 @@ export class Store {
     }
     this.changed(r); return r;
   }
-  deleteRoom(id) { this.room(id); this.stop(id); this.rooms.delete(id); this.save(); }
+  deleteRoom(id) {
+    this.room(id); this.stop(id); this.rooms.delete(id); this.save();
+    if (this.uploadsDir) rm(join(this.uploadsDir, id), { recursive: true, force: true }).catch(() => {});
+  }
+
+  // --- adjuntos -------------------------------------------------------------
+  // Archivo en <uploadsDir>/<roomId>/<uuid>-<nombre saneado>; la sala guarda solo metadatos.
+  async addUpload(roomId, { name, type, data } = {}) {
+    const r = this.room(roomId);
+    if (!this.uploadsDir) throw fail(503, 'Adjuntos no disponibles.');
+    if (typeof data !== 'string' || !data || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw fail(400, 'Archivo inválido (base64).');
+    const buf = Buffer.from(data, 'base64');
+    if (!buf.length) throw fail(400, 'Archivo vacío.');
+    if (buf.length > MAX_UPLOAD) throw fail(413, 'El archivo pasa de 10 MB.');
+    const clean = safeName(name);
+    const mime = typeof type === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(type) ? type.toLowerCase() : 'application/octet-stream';
+    const id = randomUUID(), dir = join(this.uploadsDir, r.id), file = id + '-' + clean;
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, file), buf);
+    const meta = { id, name: clean, type: mime, size: buf.length, file, path: join(dir, file) };
+    r.uploads.push(meta); this.touch(r);
+    return { id, name: clean, type: mime, size: buf.length };
+  }
+  upload(roomId, attId) {
+    const r = this.room(roomId), u = r.uploads.find(x => x.id === attId);
+    if (!u) throw fail(404, 'Adjunto no encontrado.');
+    return { ...u, path: join(this.uploadsDir, r.id, u.file) };   // ruta recalculada: no confía en la guardada
+  }
 
   addAgent(roomId, input) {
     const r = this.room(roomId);
@@ -212,11 +246,17 @@ export class Store {
 
   // --- conversación -------------------------------------------------------
   // mode: 'discuss' (debate multi-turno), 'once' (cada mencionado/activo responde una vez), 'note' (solo anotar)
-  post(roomId, { text, mode = 'discuss' }) {
+  post(roomId, { text, mode = 'discuss', attachments = [] }) {
     const r = this.room(roomId);
     if (typeof text !== 'string' || !text.trim() || text.length > MESSAGE) throw fail(400, 'Mensaje vacío o demasiado largo.');
     if (!['discuss', 'once', 'note'].includes(mode)) throw fail(400, 'Modo inválido.');
-    const msg = this.push(r, { role: 'human', name: 'Tú', text: text.trim() });
+    if (!Array.isArray(attachments) || attachments.length > 20) throw fail(400, 'Adjuntos inválidos.');
+    const atts = [...new Set(attachments)].map(id => {
+      const u = typeof id === 'string' && r.uploads.find(x => x.id === id);
+      if (!u) throw fail(400, 'Adjunto no encontrado en esta sala.');
+      return { id: u.id, name: u.name, type: u.type, size: u.size };
+    });
+    const msg = this.push(r, { role: 'human', name: 'Tú', text: text.trim(), ...(atts.length ? { attachments: atts } : {}) });
     if (mode === 'note') return msg;
     this.kick(r, mode, this.initialQueue(r, msg.text, mode));
     return msg;
@@ -462,7 +502,9 @@ function history(r) {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i];
     const who = m.role === 'human' ? 'Persona' : m.role === 'system' ? 'Sistema' : m.name + ' (' + ENGINES[m.engine] + ')';
-    const line = '### ' + who + '\n' + m.text + '\n';
+    const atts = m.attachments?.length
+      ? '\nAdjuntos (puedes leerlos con tus herramientas):\n' + m.attachments.map(a => '- ' + a.name + ' → ' + (r.uploads?.find(u => u.id === a.id)?.path || '(no disponible)')).join('\n') : '';
+    const line = '### ' + who + '\n' + m.text + atts + '\n';
     if (size + line.length > CONTEXT_CHARS && hist.length) break;
     hist.unshift(line); size += line.length;
   }

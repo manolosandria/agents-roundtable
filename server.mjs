@@ -8,6 +8,7 @@ import { codexDefaults, ENGINES, EFFORTS, TOOL_LEVELS, SAFE_BASH, HARD_DENY } fr
 export { parseReply } from './engines.mjs';
 
 const LIMIT = 64000;
+const UPLOAD_LIMIT = Math.ceil(10 * 1024 * 1024 * 4 / 3) + 4096;   // 10 MB en base64 + JSON
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -25,22 +26,22 @@ export function windowsToast(title, body) {
   p.on('error', () => {}); p.unref();
 }
 
-async function readJSON(req) {
+async function readJSON(req, limit = LIMIT) {
   if (req.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') throw fail(415, 'Usa application/json.');
-  if (Number(req.headers['content-length']) > LIMIT) throw fail(413, 'Solicitud demasiado grande.');
+  if (Number(req.headers['content-length']) > limit) throw fail(413, 'Solicitud demasiado grande.');
   const chunks = []; let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > LIMIT) { req.resume(); throw fail(413, 'Solicitud demasiado grande.'); }
+    if (size > limit) { req.resume(); throw fail(413, 'Solicitud demasiado grande.'); }
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw fail(400, 'JSON inválido.'); }
 }
 
-export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '' } = {}) {
+export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '', uploadsDir = join(ROOT, 'data', 'uploads') } = {}) {
   const host = '127.0.0.1:' + port, origin = 'http://' + host;
   const codex = real ? await codexDefaults() : { model: '', effort: '' };
-  const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir, defaultWorkspace });
+  const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir, defaultWorkspace, uploadsDir });
   await store.load();
   const routes = [
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],
@@ -53,13 +54,14 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
     ['PATCH', /^\/api\/rooms\/([\w-]+)\/agents\/([\w-]+)$/, ([id, aid], b) => store.updateAgent(id, aid, b)],
     ['DELETE', /^\/api\/rooms\/([\w-]+)\/agents\/([\w-]+)$/, ([id, aid]) => (store.removeAgent(id, aid), { ok: true })],
     ['POST', /^\/api\/rooms\/([\w-]+)\/messages$/, ([id], b) => store.post(id, b)],
+    ['POST', /^\/api\/rooms\/([\w-]+)\/attachments$/, ([id], b) => store.addUpload(id, b)],
     ['POST', /^\/api\/rooms\/([\w-]+)\/stop$/, ([id]) => (store.stop(id), { ok: true })],
     ['POST', /^\/api\/rooms\/([\w-]+)\/approvals\/([\w-]+)$/, ([id, aid], b) => store.decideByPerson(id, aid, b)],
   ];
   const server = http.createServer({ requestTimeout: 0, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const send = (status, data) => { if (res.destroyed || res.writableEnded) return; res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data)); };
     if (req.headers.host !== host) return send(403, { error: 'Host no permitido.' });
     const url = new URL(req.url, origin);
@@ -79,12 +81,23 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
       req.on('close', () => { off(); clearInterval(ping); });
       return;
     }
+    // Adjuntos: binario con su tipo; lo que no es imagen se descarga en vez de abrirse.
+    const att = req.method === 'GET' && url.pathname.match(/^\/api\/rooms\/([\w-]+)\/attachments\/([\w-]+)$/);
+    if (att) {
+      try {
+        const u = store.upload(att[1], att[2]), image = /^image\/(png|jpeg|gif|webp|bmp)$/.test(u.type);
+        const body = await readFile(u.path);
+        res.writeHead(200, { 'Content-Type': image ? u.type : 'application/octet-stream', 'Content-Length': body.length,
+          'Content-Disposition': (image ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(u.name) }).end(body);
+      } catch (e) { send(e.status || 404, { error: e.status ? e.message : 'Adjunto no disponible.' }); }
+      return;
+    }
     if (req.method !== 'GET' && req.headers.origin !== origin) return send(403, { error: 'Origen no permitido.' });
     for (const [method, re, fn] of routes) {
       const m = url.pathname.match(re);
       if (!m || method !== req.method) continue;
       try {
-        const body = method === 'GET' || method === 'DELETE' ? {} : await readJSON(req);
+        const body = method === 'GET' || method === 'DELETE' ? {} : await readJSON(req, /\/attachments$/.test(url.pathname) ? UPLOAD_LIMIT : LIMIT);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail(400, 'Cuerpo inválido.');
         return send(200, await fn(m.slice(1), body));
       } catch (e) { return send(e.status || 500, { error: e.status ? e.message : 'Error interno.' }); }
