@@ -17,6 +17,7 @@ export const PROFILE = /^[a-z0-9_-]{1,24}$/;
 const CONTEXT_CHARS = 48000;           // historial que viaja a cada agente
 const COMPACT_CHARS = 30000, SUMMARY_CHARS = 4000, KEEP_MESSAGES = 8;
 const MAX_LOG = 300;
+const DRAFT_MS = 120;                  // ritmo máximo de eventos de borrador en vivo
 export const LIMITS = { maxTurns: [1, 30], maxAgents: 8 };
 const PASS = /^\s*\[PASO\]\s*$/i, CONSENSUS = /\[CONSENSO\]/i;
 const APPROVAL = /\[APROBAR:\s*([^\]\n]{1,2000})\]/i;
@@ -124,7 +125,7 @@ export class Store {
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id) || this.maintenance.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
   effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
-  view(r) { const run = this.runs.get(r.id); return { ...r, running: !!run || this.maintenance.has(r.id), status: run?.status || null }; }
+  view(r) { const run = this.runs.get(r.id); return { ...r, running: !!run || this.maintenance.has(r.id), status: run?.status || null, draft: run?.draft || null }; }
   touch(r) { r.updatedAt = Date.now(); this.save(); }
   changed(r) { this.touch(r); this.emit(r.id, { type: 'room', room: this.view(r) }); }
 
@@ -565,10 +566,32 @@ export class Store {
   }
 
   async reply(r, agent, prompt, signal) {
-    if (!this.real) { await new Promise(res => setTimeout(res, 200)); return demoReply(agent, r, r.agents.filter(a => a.active), prompt); }
-    const workspace = this.effective(r).workspace;
-    const heavy = workspace && r.tools !== 'none';
-    return this.callCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
+    // Borrador en vivo: no se guarda en rooms.json; se emite como evento "draft" (máx. ~8 por segundo) y viaja en view().
+    const run = this.runs.get(r.id);
+    const draft = { agentId: agent.id, name: agent.name, engine: agent.engine, model: agent.model || '', text: '', activity: 'Pensando' };
+    let timer = null;
+    const send = () => { timer = null; this.emit(r.id, { type: 'draft', draft: { ...draft } }); };
+    const onProgress = p => {
+      if (typeof p.text === 'string') draft.text = p.text.slice(0, MESSAGE);
+      if (typeof p.activity === 'string') draft.activity = p.activity.slice(0, 120);
+      if (!timer) timer = setTimeout(send, DRAFT_MS);
+    };
+    if (run) run.draft = draft;
+    send();
+    try {
+      if (!this.real) {
+        const text = demoReply(agent, r, r.agents.filter(a => a.active), prompt);
+        for (let i = 1; i <= 4 && !signal.aborted; i++) { await new Promise(res => setTimeout(res, 50)); onProgress({ text: text.slice(0, Math.ceil(text.length * i / 4)), activity: 'Escribiendo' }); }
+        return text;
+      }
+      const workspace = this.effective(r).workspace;
+      const heavy = workspace && r.tools !== 'none';
+      return await this.callCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, network: r.network, ...this.cliAttachments(r), profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000, onProgress });
+    } finally {
+      clearTimeout(timer);
+      if (run?.draft === draft) run.draft = null;
+      this.emit(r.id, { type: 'draft', draft: null, agentId: agent.id });
+    }
   }
   async callCLI(agent, options) {
     // cola global: una llamada a la vez para no duplicar costos ni chocar con límites

@@ -58,11 +58,12 @@ function onEvent(ev) {
   if (ev.type === 'message') { room.messages.push(ev.message); drawMessage(ev.message, true); if (ev.message.kind === 'approval') refreshRoom(); }
   else if (ev.type === 'status') { room.running = ev.running; room.status = ev.status; drawRun(); if (!ev.running) loadRooms(); }
   else if (ev.type === 'room') { const { messages } = room; room = { ...ev.room, messages }; drawAgents(); drawApprovals(); drawSettings(); drawRun(); }
+  else if (ev.type === 'draft') drawDraft(ev.draft);
 }
 async function refreshRoom() { if (room) { room = await api('GET', '/api/rooms/' + room.id); drawApprovals(); loadRooms(); } }
 
 // --- dibujo --------------------------------------------------------------
-function drawAll() { el('room-name').textContent = room.name; drawAgents(); drawTimeline(); drawApprovals(); drawSettings(); drawRun(); }
+function drawAll() { el('room-name').textContent = room.name; drawTimeline(); drawDraft(room.draft || null); drawAgents(); drawApprovals(); drawSettings(); drawRun(); }
 function drawRun() {
   el('run-status').textContent = room.running ? (room.status || 'Debatiendo…') : '';
   el('stop').hidden = !room.running;
@@ -72,7 +73,7 @@ function drawRun() {
 function drawAgents() {
   const box = el('agents'); box.replaceChildren();
   for (const a of room.agents) {
-    const chip = h('div', { className: 'chip ' + a.engine + (a.active ? '' : ' off') + (a.role === 'orchestrator' ? ' orch' : ''), title: (a.persona || 'Sin rol') + '\nModelo: ' + (a.model || 'por defecto') + '\nEsfuerzo: ' + (a.effort || 'por defecto') },
+    const chip = h('div', { className: 'chip ' + a.engine + (a.active ? '' : ' off') + (a.role === 'orchestrator' ? ' orch' : '') + (a.id === speaking ? ' speaking' : ''), title: (a.persona || 'Sin rol') + '\nModelo: ' + (a.model || 'por defecto') + '\nEsfuerzo: ' + (a.effort || 'por defecto') },
       h('b', { textContent: (a.role === 'orchestrator' ? '★ ' : '') + a.name }),
       h('small', { textContent: ENG[a.engine] + ' · ' + (a.model || 'modelo por defecto') + ' · ' + (a.effort || 'esfuerzo por defecto') }));
     const toggle = h('button', { type: 'button', className: 'mini', textContent: a.active ? 'Pausar' : 'Activar' });
@@ -87,12 +88,13 @@ function drawAgents() {
     orch.onclick = guard(() => api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, { role: a.role === 'orchestrator' ? 'member' : 'orchestrator' }));
     const del = h('button', { type: 'button', className: 'mini', textContent: '✕', title: 'Quitar de la sala' });
     del.onclick = guard(async () => { if (confirm('¿Quitar a ' + a.name + ' de la sala?')) await api('DELETE', `/api/rooms/${room.id}/agents/${a.id}`); });
+    chip.dataset.id = a.id;
     chip.append(h('span', { className: 'chip-actions' }, toggle, edit, orch, del));
     box.append(chip);
   }
 }
 function drawTimeline() {
-  const log = el('timeline'); log.replaceChildren();
+  const log = el('timeline'); log.replaceChildren(); draftNode = endingDraft = null;
   if (!room.messages.length) log.append(h('p', { className: 'empty', textContent: 'Sala vacía. Tú abres la conversación.' }));
   const cut = room.summary?.upTo ? room.messages.findIndex(m => m.id === room.summary.upTo) : -1;
   room.messages.forEach((m, i) => { drawMessage(m, false); if (i <= cut) log.lastElementChild?.classList.add('old'); });
@@ -110,9 +112,66 @@ function drawMessage(m, live) {
   else if (m.kind === 'pass') node = h('p', { className: 'sys', textContent: m.name + ' pasó.' });
   else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) },
     h('header', {}, h('b', { textContent: m.name }), h('small', { textContent: (m.engine ? ENG[m.engine] + (m.model ? ' · ' + m.model : '') + ' · ' : '') + time(m.at) })),
-    h('div', { textContent: m.text }), attachmentsView(m));
-  log.append(node);
+    h('div', { className: 'body', textContent: m.text }), attachmentsView(m));
+  if (live) node.classList.add('live');
+  // Respuesta de un agente en vivo: ocupa el sitio de su borrador y termina de escribirse desde donde iba.
+  const draft = live && m.role === 'agent' ? [draftNode, endingDraft].find(d => d?.dataset.agent === m.agentId) : null;
+  if (draft) { draft.dataset.final = '1'; if (draft === draftNode) draftNode = null; if (draft === endingDraft) endingDraft = null; }
+  if (live && m.role === 'agent' && m.kind !== 'pass') {
+    const body = node.querySelector('.body'); body.textContent = draft?.querySelector('.body')?.textContent || '';
+    if (draft) { node.classList.remove('live'); draft.replaceWith(node); } else log.append(node);
+    typeInto(body, m.text);
+  } else { draft?.remove(); log.append(node); }
   if (!live || stick) log.scrollTop = log.scrollHeight;
+}
+
+// --- en vivo: borrador que se va escribiendo ------------------------------
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let draftNode = null, endingDraft = null, speaking = null;
+const typers = new WeakMap();
+// Avanza el texto visible hacia `target` a un ritmo que acelera cuanto más falta (no se queda atrás en respuestas largas).
+function typeInto(div, target) {
+  let t = typers.get(div);
+  if (!t) typers.set(div, t = { shown: div.textContent, target: '', raf: 0 });
+  t.target = target;
+  if (!target.startsWith(t.shown)) { const s = t.shown.trimStart(); t.shown = target.startsWith(s) ? s : ''; }
+  if (calm.matches || document.hidden) { t.shown = target; div.textContent = target; return; }
+  const step = () => {
+    const log = el('timeline'), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    const left = t.target.length - t.shown.length;
+    if (left <= 0) { t.raf = 0; div.textContent = t.target; div.classList.remove('caret'); }
+    else { t.shown = t.target.slice(0, t.shown.length + Math.max(2, Math.ceil(left / 25))); div.textContent = t.shown; div.classList.add('caret'); t.raf = requestAnimationFrame(step); }
+    if (stick && div.isConnected) log.scrollTop = log.scrollHeight;
+  };
+  if (!t.raf) t.raf = requestAnimationFrame(step);
+}
+function markSpeaking(id) {
+  speaking = id;
+  for (const c of document.querySelectorAll('#agents .chip')) c.classList.toggle('speaking', c.dataset.id === id);
+}
+function drawDraft(d) {
+  const log = el('timeline');
+  if (!d) {   // fin del turno: si no llega su mensaje enseguida (pasó, falló, era una aprobación), el borrador se va
+    markSpeaking(null);
+    const node = draftNode; draftNode = null;
+    if (node) { endingDraft = node; setTimeout(() => { if (!node.dataset.final) node.remove(); if (endingDraft === node) endingDraft = null; }, 600); }
+    return;
+  }
+  markSpeaking(d.agentId);
+  if (!draftNode || draftNode.dataset.agent !== d.agentId) {
+    draftNode?.remove();
+    const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    log.querySelector('.empty')?.remove();
+    draftNode = h('article', { className: 'message draft live ' + d.engine, ariaBusy: 'true' },
+      h('header', {}, h('b', { textContent: d.name }), h('small', { textContent: ENG[d.engine] + (d.model ? ' · ' + d.model : '') }),
+        h('span', { className: 'typing', title: 'Escribiendo' }, h('i'), h('i'), h('i'))),
+      h('p', { className: 'activity' }), h('div', { className: 'body' }));
+    draftNode.dataset.agent = d.agentId;
+    log.append(draftNode);
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
+  draftNode.querySelector('.activity').textContent = d.activity ? d.activity + '…' : '';
+  typeInto(draftNode.querySelector('.body'), d.text || '');
 }
 function drawApprovals() {
   const pending = room.log.filter(l => l.status === 'pending');

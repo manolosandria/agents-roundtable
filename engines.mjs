@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MESSAGE = 8000;
-const MAX_OUTPUT = 1_000_000;
+const MAX_OUTPUT = 1_000_000;   // por línea y para lo que se guarda
+const MAX_STREAM = 32_000_000;  // total que puede emitir la CLI (stream-json incluye resultados de herramientas)
 export const ENGINES = { codex: 'Codex', claude: 'Claude' };
 export const SAFE_TOKEN = /^[A-Za-z0-9._:\-\[\]]{1,64}$/;
 export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh'];
@@ -84,7 +85,8 @@ export function claudeArgs({ model, effort, tools, allow = [], workspace = '', a
     ...(workspace && tools !== 'none' ? ['--add-dir', workspace] : []),
     ...(attachmentsDir ? ['--add-dir', attachmentsDir] : []),
     '--disallowedTools', 'mcp__*', ...deny,'--strict-mcp-config', '--mcp-config', mcpFile, '--setting-sources', '',
-    '--no-session-persistence', '--output-format', 'json',
+    // stream-json + parciales: el texto llega por trozos y se ve escribir en la sala; el resultado final sigue siendo el evento "result".
+    '--no-session-persistence', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     ...(model ? ['--model', model] : []),
     ...(effort ? ['--effort', effort] : [])];
 }
@@ -99,7 +101,10 @@ function shellEnv(profile) {
 
 export function parseReply(engine, stdout) {
   if (engine === 'claude') {
-    const obj = JSON.parse(stdout.trim().split(/\r?\n/).filter(Boolean).at(-1));
+    // Con stream-json hay muchas líneas; vale la última de tipo "result" (o la única, en el formato json clásico).
+    const objs = stdout.trim().split(/\r?\n/).filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } });
+    const obj = objs.findLast(o => o?.type === 'result') || objs.at(-1);
+    if (!obj) throw Error('respuesta no válida');
     if (obj.is_error || obj.subtype !== 'success' || typeof obj.result !== 'string' || !obj.result.trim()) throw Error('respuesta no válida');
     return obj.result.trim().slice(0, MESSAGE);
   }
@@ -110,10 +115,62 @@ export function parseReply(engine, stdout) {
   return msgs.at(-1).item.text.trim().slice(0, MESSAGE);
 }
 
+// --- progreso en vivo ------------------------------------------------------
+const base = p => String(p || '').split(/[\\/]/).filter(Boolean).at(-1) || '';
+const clip = (s, n = 80) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+export function toolActivity(name, input = {}) {
+  const file = base(input.file_path || input.path || input.notebook_path);
+  switch (name) {
+    case 'Read': return 'Leyendo ' + (file || 'un archivo');
+    case 'Grep': return 'Buscando «' + clip(input.pattern, 40) + '»';
+    case 'Glob': return 'Buscando archivos ' + clip(input.pattern, 40);
+    case 'Edit': case 'MultiEdit': case 'Write': case 'NotebookEdit': return 'Editando ' + (file || 'un archivo');
+    case 'Bash': return 'Ejecutando ' + clip(input.command, 60);
+    case 'WebFetch': case 'WebSearch': return 'Consultando la web';
+    default: return 'Usando ' + clip(name, 30);
+  }
+}
+// Traduce una línea JSON de la CLI a progreso visible: { text } = borrador acumulado, { activity } = qué está haciendo.
+// state guarda el borrador entre líneas. Devuelve null si la línea no aporta nada visible.
+export function progressFrom(engine, ev, state) {
+  if (!ev || typeof ev !== 'object') return null;
+  if (engine === 'claude') {
+    if (ev.type === 'stream_event') {
+      const e = ev.event || {};
+      if (e.type === 'message_start') { state.text = ''; return null; }
+      if (e.type === 'content_block_start' && e.content_block?.type === 'thinking') return { activity: 'Pensando' };
+      if (e.type === 'content_block_start' && e.content_block?.type === 'text') return { activity: 'Escribiendo' };
+      if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && typeof e.delta.text === 'string') {
+        state.text = (state.text || '') + e.delta.text; return { text: state.text };
+      }
+      return null;
+    }
+    if (ev.type === 'assistant') {
+      const tool = (ev.message?.content || []).findLast(c => c?.type === 'tool_use');
+      return tool ? { activity: toolActivity(tool.name, tool.input || {}) } : null;
+    }
+    if (ev.type === 'user') return { activity: 'Revisando resultados' };
+    return null;
+  }
+  const item = ev.item || {};
+  if (ev.type === 'turn.started') return { activity: 'Pensando' };
+  if (ev.type === 'item.started' && item.type === 'command_execution') return { activity: 'Ejecutando ' + clip(item.command, 60) };
+  if (ev.type === 'item.started' && item.type === 'file_change') return { activity: 'Editando ' + (item.changes || []).map(c => base(c.path)).filter(Boolean).slice(0, 3).join(', ') };
+  if (ev.type === 'item.started' && item.type === 'web_search') return { activity: 'Buscando en la web' };
+  if (ev.type === 'item.completed' && item.type === 'reasoning') {
+    const title = String(item.text || '').split(/\r?\n/).find(l => l.trim()) || '';
+    return { activity: clip(title.replace(/\*\*/g, ''), 80) || 'Pensando' };
+  }
+  if ((ev.type === 'item.updated' || ev.type === 'item.completed') && item.type === 'agent_message' && typeof item.text === 'string') {
+    state.text = item.text; return { text: item.text, activity: 'Escribiendo' };
+  }
+  return null;
+}
+
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000 }) {
+export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, timeoutMs = 120000, onProgress = null }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   try {
     if (signal.aborted) throw fail(499, 'Turno cancelado.');
@@ -143,15 +200,36 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], n
       const abort = () => stop(fail(499, 'Turno cancelado.'));
       signal.addEventListener('abort', abort, { once: true });
       const timer = setTimeout(() => stop(fail(504, name + ' excedió ' + Math.round(timeoutMs / 1000) + ' s.')), timeoutMs);
-      const collect = (b, keep) => { size += b.length; if (size > MAX_OUTPUT) stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.')); else if (keep) pieces.push(b); };
-      proc.stdout.on('data', b => collect(b, true)); proc.stderr.on('data', b => collect(b, false));
+      // Se procesa línea a línea: el progreso sale en vivo y solo se guardan las líneas que necesita parseReply,
+      // así stream-json (que incluye resultados de herramientas) no llena la memoria.
+      let partial = '', errSize = 0, kept = 0; const state = {};
+      const keepLine = ev => agent.engine === 'claude' ? ev?.type === 'result'
+        : ev?.type === 'turn.completed' || ev?.type === 'turn.failed' || (ev?.type === 'item.completed' && ev.item?.type === 'agent_message');
+      const line = l => {
+        if (!l.trim()) return;
+        let ev = null; try { ev = JSON.parse(l); } catch {}
+        if (ev === null || keepLine(ev)) {
+          if ((kept += l.length) > MAX_OUTPUT) return stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.'));
+          pieces.push(l);
+        }
+        if (onProgress && ev) { const p = progressFrom(agent.engine, ev, state); if (p) try { onProgress(p); } catch {} }
+      };
+      proc.stdout.setEncoding('utf8');
+      proc.stdout.on('data', s => {
+        size += s.length;
+        if (size > MAX_STREAM) return stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.'));
+        const parts = (partial + s).split(/\r?\n/); partial = parts.pop();
+        if (partial.length > MAX_OUTPUT) return stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.'));
+        parts.forEach(line);
+      });
+      proc.stderr.on('data', b => { errSize += b.length; if (errSize > MAX_OUTPUT) stop(fail(502, 'La salida de ' + name + ' fue demasiado extensa.')); });
       proc.stdin.on('error', () => {});
       proc.once('error', () => { problem = fail(502, 'No pude iniciar la CLI de ' + name + '. Comprueba que esté instalada y en PATH.'); });
       proc.once('close', code => {
         clearTimeout(timer); signal.removeEventListener('abort', abort);
         if (problem) reject(problem);
         else if (code !== 0) reject(fail(502, 'La CLI de ' + name + ' no completó el turno (código ' + code + '). Comprueba versión, modelo e inicio de sesión.'));
-        else resolve(Buffer.concat(pieces).toString('utf8'));
+        else { line(partial); resolve(pieces.join('\n')); }
       });
       proc.stdin.end(prompt, 'utf8');
     });

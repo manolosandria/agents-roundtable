@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../server.mjs';
-import { parseReply, codexArgs, claudeArgs, SAFE_BASH, DATA_DENY } from '../engines.mjs';
+import { parseReply, progressFrom, codexArgs, claudeArgs, SAFE_BASH, DATA_DENY } from '../engines.mjs';
 import { Store, buildPrompt, history, mentions, controlText, sensitiveMatches, DEFAULT_SENSITIVE, similarity, leadingRules, safeName } from '../orchestrator.mjs';
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
@@ -499,6 +499,44 @@ test('parseo de respuestas finales', () => {
   assert.throws(() => parseReply('codex', '{"type":"turn.failed"}'));
   assert.equal(parseReply('claude', '{"subtype":"success","result":" final ","is_error":false}'), 'final');
   assert.throws(() => parseReply('claude', '{"subtype":"error","result":"no","is_error":true}'));
+  // stream-json: vale el evento "result", aunque haya líneas posteriores o texto que contenga "result"
+  const stream = ['{"type":"system","subtype":"init"}', '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"\\"result\\""}}}',
+    '{"type":"result","subtype":"success","result":" hecho ","is_error":false}', '{"type":"otro"}'].join('\n');
+  assert.equal(parseReply('claude', stream), 'hecho');
+});
+
+test('progreso en vivo: texto acumulado y actividad legible', () => {
+  const s = {};
+  assert.equal(progressFrom('claude', { type: 'stream_event', event: { type: 'message_start' } }, s), null);
+  progressFrom('claude', { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hola ' } } }, s);
+  assert.deepEqual(progressFrom('claude', { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'mesa' } } }, s), { text: 'Hola mesa' });
+  assert.deepEqual(progressFrom('claude', { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'C:\\x\\engines.mjs' } }] } }, s), { activity: 'Leyendo engines.mjs' });
+  progressFrom('claude', { type: 'stream_event', event: { type: 'message_start' } }, s);
+  assert.equal(s.text, '');
+  assert.deepEqual(progressFrom('codex', { type: 'item.started', item: { type: 'command_execution', command: 'npm test' } }, {}), { activity: 'Ejecutando npm test' });
+  assert.deepEqual(progressFrom('codex', { type: 'item.completed', item: { type: 'reasoning', text: '**Revisando rutas**\nDetalle' } }, {}), { activity: 'Revisando rutas' });
+  assert.equal(progressFrom('codex', { type: 'item.completed', item: { type: 'agent_message', text: 'listo' } }, {}).text, 'listo');
+  assert.equal(progressFrom('codex', { type: 'turn.completed' }, {}), null);
+  assert.ok(claudeArgs({ tools: 'none' }, 'm.json').includes('stream-json'));
+});
+
+test('cada turno emite borradores en vivo y los cierra; view() expone el borrador activo', async () => {
+  const store = new Store(null), r = store.createRoom({});
+  const drafts = []; let seen = null;
+  store.subscribe(r.id, ev => {
+    if (ev.type !== 'draft') return;
+    drafts.push(ev.draft);
+    if (ev.draft && !seen) seen = store.view(r).draft;
+  });
+  store.post(r.id, { text: 'hola', mode: 'once' });
+  await wait(store, r.id);
+  assert.ok(drafts.some(d => d?.text), 'hubo texto parcial');
+  assert.ok(drafts.some(d => d?.activity === 'Pensando'));
+  assert.equal(drafts.at(-1), null, 'el último evento cierra el borrador');
+  assert.equal(seen?.agentId, drafts[0].agentId);
+  assert.equal(store.view(r).draft, null);
+  const last = r.messages.findLast(m => m.role === 'agent');
+  assert.ok(drafts.filter(Boolean).every(d => last.text.startsWith(d.text) || r.messages.some(m => m.text.startsWith(d.text))));
 });
 
 test('adjuntos: subir, servir, adjuntar al mensaje y aislar por sala', async t => {
