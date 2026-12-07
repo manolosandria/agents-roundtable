@@ -9,6 +9,8 @@ const MAX_OUTPUT = 1_000_000;
 export const ENGINES = { codex: 'Codex', claude: 'Claude' };
 export const SAFE_TOKEN = /^[A-Za-z0-9._:\-\[\]]{1,64}$/;
 export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh'];
+// La carpeta viaja en la línea de cmd.exe: sin comillas, saltos ni caracteres que cmd interprete.
+export const WORKSPACE_PATH = /^[^"&|<>^%!\r\n]{1,400}$/;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // Con --ignore-user-config Codex no lee ~/.codex/config.toml y cae a su modelo por defecto.
@@ -37,17 +39,17 @@ export const RULE = /^[A-Za-z]{2,20}(\([A-Za-z0-9 _.:*\/\\=,@+\-]{1,120}\))?$/;
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 export const SAFE_BASH = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(ls:*)', 'Bash(dir:*)', 'Bash(node --version)', 'Bash(npm test:*)', 'Bash(npm run test:*)', 'Bash(node --test:*)'];
 export const HARD_DENY = ['Bash(rm:*)', 'Bash(del:*)', 'Bash(rmdir:*)', 'Bash(Remove-Item:*)', 'Bash(git push:*)', 'Bash(git reset:*)', 'Bash(git clean:*)', 'Bash(git checkout:*)', 'Bash(curl:*)', 'Bash(wget:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(winget:*)', 'WebFetch', 'WebSearch'];
-export function codexArgs({ model, effort, tools, winSandbox }) {
+export function codexArgs({ model, effort, tools, winSandbox, workspace = '' }) {
   return ['-a', 'never',
     ...(tools === 'none' ? ['-c', 'features.shell_tool=false'] : []),
     '-c', "web_search='disabled'", '-c', 'features.apps=false', '-c', 'features.plugins=false',
-    'exec', '--ignore-user-config', '--sandbox', tools === 'write' ? 'workspace-write' : 'read-only', '--ephemeral', '--skip-git-repo-check',
+    'exec', ...(workspace ? ['-C', workspace] : []), '--ignore-user-config', '--sandbox', tools === 'write' ? 'workspace-write' : 'read-only', '--ephemeral', '--skip-git-repo-check',
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []),
     ...(winSandbox && /^[a-z_-]{1,20}$/.test(winSandbox) ? ['-c', 'windows.sandbox=' + winSandbox] : []),
     '--json', '-'];
 }
-export function claudeArgs({ model, effort, tools, allow = [] }, mcpFile) {
+export function claudeArgs({ model, effort, tools, allow = [], workspace = '' }, mcpFile) {
   const extra = allow.filter(r => RULE.test(r));
   const perm = tools === 'none' ? []
     : tools === 'read' ? ['--tools', READ_TOOLS.join(','), '--allowedTools', ...READ_TOOLS, ...extra.filter(r => !r.startsWith('Bash')), '--permission-mode', 'dontAsk']
@@ -55,6 +57,7 @@ export function claudeArgs({ model, effort, tools, allow = [] }, mcpFile) {
   // Bloqueos duros para Claude salvo que la persona/orquestador haya aprobado exactamente esa regla.
   const deny = tools === 'write' ? HARD_DENY.filter(d => !extra.includes(d)) : [];
   return ['-p', ...(tools === 'none' ? ['--tools', ''] : perm),
+    ...(workspace && tools !== 'none' ? ['--add-dir', workspace] : []),
     '--disallowedTools', 'mcp__*', ...deny,'--strict-mcp-config', '--mcp-config', mcpFile, '--setting-sources', '',
     '--no-session-persistence', '--output-format', 'json',
     ...(model ? ['--model', model] : []),
@@ -92,7 +95,8 @@ export async function invokeCLI(agent, { prompt, workspace, tools, allow = [], p
     if (profile) { await mkdir(profile.codex, { recursive: true }); await mkdir(profile.claude, { recursive: true }); }
     const mcpFile = join(dir, 'no-mcp.json');
     if (agent.engine === 'claude') await writeFile(mcpFile, '{"mcpServers":{}}');
-    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow };
+    if (workspace && !WORKSPACE_PATH.test(workspace)) throw fail(400, 'Carpeta del proyecto inválida.');
+    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, workspace: workspace || '' };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
     const args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
     const win = process.platform === 'win32';

@@ -108,6 +108,7 @@ test('validación HTTP y de entradas', async t => {
     ['POST', `/api/rooms/${room.id}/agents`, { name: 'Ok', engine: 'shell' }],
     ['POST', `/api/rooms/${room.id}/agents`, { name: 'Ok', engine: 'codex', model: 'gpt & calc' }],
     ['PATCH', `/api/rooms/${room.id}`, { workspace: 'relativa' }],
+    ['PATCH', `/api/rooms/${room.id}`, { workspace: 'C:\a&calc' }],
     ['PATCH', `/api/rooms/${room.id}`, { maxTurns: 99 }],
     ['PATCH', `/api/rooms/${room.id}`, { allow: ['Bash(rm -rf / & calc)'] }],
     ['PATCH', `/api/rooms/${room.id}`, { profile: '../x' }],
@@ -129,6 +130,22 @@ test('argumentos de CLI: Codex recibe su modelo; Claude respeta niveles y bloque
   assert.ok(w.includes(SAFE_BASH[0]) && w.includes('Bash(npm install:*)') && !w.includes('mal & regla'));
   assert.ok(w.includes('Bash(git push:*)'), 'push sigue bloqueado');
   assert.equal(w.filter(x => x === 'Bash(npm install:*)').length, 1, 'la regla aprobada no se bloquea');
+  const cw = codexArgs({ tools: 'write', workspace: 'C:\proy' });
+  assert.equal(cw[cw.indexOf('-C') + 1], 'C:\proy'); assert.ok(cw.indexOf('-C') > cw.indexOf('exec'));
+  assert.ok(!cw.some(x => /bypass|danger/.test(x)), 'sin modos que salten permisos');
+  const kw = claudeArgs({ tools: 'write', workspace: 'C:\proy' }, 'f.json');
+  assert.equal(kw[kw.indexOf('--add-dir') + 1], 'C:\proy'); assert.equal(kw[kw.indexOf('--permission-mode') + 1], 'acceptEdits');
+  assert.ok(!kw.some(x => /bypass|dangerously/i.test(x)));
+  assert.ok(!claudeArgs({ tools: 'none', workspace: 'C:\proy' }, 'f.json').includes('--add-dir'));
+});
+
+test('sala sin carpeta usa la raíz del proyecto', () => {
+  const store = new Store(null, { defaultWorkspace: 'C:\proy' });
+  const r = store.createRoom({});
+  assert.equal(r.tools, 'write'); assert.equal(r.workspace, '', 'no se guarda ruta absoluta en la sala');
+  assert.equal(store.effective(r).workspace, 'C:\proy');
+  assert.match(buildPrompt(store.effective(r), r.agents[0]), /Carpeta del proyecto: C:\proy/);
+  r.workspace = 'D:\otra'; assert.equal(store.effective(r).workspace, 'D:\otra');
 });
 
 test('prompt con identidad, entorno y reglas', () => {

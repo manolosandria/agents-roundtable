@@ -2,7 +2,7 @@
 import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, invokeCLI, demoReply } from './engines.mjs';
+import { ENGINES, SAFE_TOKEN, EFFORTS, MESSAGE, TOOL_LEVELS, RULE, WORKSPACE_PATH, invokeCLI, demoReply } from './engines.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const NAME = /^[\p{L}\p{N}_-]{1,24}$/u;
@@ -73,8 +73,9 @@ function cleanAgent(input, room, partial = false) {
 
 // --- almacén -------------------------------------------------------------
 export class Store {
-  constructor(file, { real = false, codex = {}, notify = () => {}, profilesDir = '' } = {}) {
-    Object.assign(this, { file, real, codex, notifyHook: notify, profilesDir });
+  // defaultWorkspace: carpeta de trabajo de las salas sin carpeta propia (la raíz del proyecto, calculada al arrancar).
+  constructor(file, { real = false, codex = {}, notify = () => {}, profilesDir = '', defaultWorkspace = '' } = {}) {
+    Object.assign(this, { file, real, codex, notifyHook: notify, profilesDir, defaultWorkspace });
     this.rooms = new Map(); this.runs = new Map(); this.listeners = new Map();
     this.saving = null; this.dirty = false;
     this.cliQueue = Promise.resolve();   // una llamada a CLI a la vez entre todas las salas
@@ -101,9 +102,10 @@ export class Store {
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
   }
   async flush() { while (this.saving) await this.saving; }
-  blank() { return { workspace: '', tools: 'none', maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [] }; }
+  blank() { return { workspace: '', tools: 'write', maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [] }; }
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
+  effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
   view(r) { const run = this.runs.get(r.id); return { ...r, running: !!run, status: run?.status || null }; }
   touch(r) { r.updatedAt = Date.now(); this.save(); }
   changed(r) { this.touch(r); this.emit(r.id, { type: 'room', room: this.view(r) }); }
@@ -143,6 +145,7 @@ export class Store {
       const w = String(input.workspace ?? '').trim();
       if (w) {
         if (!isAbsolute(w) || w.length > 400) throw fail(400, 'La carpeta debe ser una ruta absoluta.');
+        if (!WORKSPACE_PATH.test(w)) throw fail(400, 'La carpeta no puede contener " & | < > ^ % !');
         const s = await stat(w).catch(() => null);
         if (!s?.isDirectory()) throw fail(400, 'La carpeta no existe.');
       }
@@ -255,7 +258,7 @@ export class Store {
       if (!agent) { if (run.mode === 'once') this.notify(r, r.name + ': respondieron', 'Los agentes ya respondieron.'); break; }
       this.setStatus(r, agent.name + ' está pensando… (turno ' + (run.turns + 1) + '/' + max() + ')');
       let text;
-      try { text = await this.reply(r, agent, buildPrompt(r, agent), signal); }
+      try { text = await this.reply(r, agent, buildPrompt(this.effective(r), agent), signal); }
       catch (e) {
         if (signal.aborted) break;
         this.push(r, { role: 'system', text: agent.name + ': ' + e.message });
@@ -316,7 +319,7 @@ export class Store {
     if (!orch) return toPerson('No hay orquestador activo.');
     this.setStatus(r, orch.name + ' decide la aprobación…');
     let answer;
-    try { answer = await this.reply(r, orch, approvalPrompt(r, orch, agent, request), run.controller.signal); }
+    try { answer = await this.reply(r, orch, approvalPrompt(this.effective(r), orch, agent, request), run.controller.signal); }
     catch (e) { if (run.controller.signal.aborted) return 'wait'; return toPerson('El orquestador falló (' + e.message + ').'); }
     run.turns++;
     const verdict = answer.match(/^\s*\**\s*(APROBADO|RECHAZADO|ESCALAR)/i)?.[1]?.toUpperCase();
@@ -353,8 +356,9 @@ export class Store {
     try {
       await prev;
       if (signal.aborted) throw fail(499, 'Cancelado.');
-      const heavy = r.workspace && r.tools !== 'none';
-      return await invokeCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace: r.workspace, tools: r.tools, allow: r.allow, profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
+      const workspace = this.effective(r).workspace;
+      const heavy = workspace && r.tools !== 'none';
+      return await invokeCLI({ ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, tools: r.tools, allow: r.allow, profile: this.profileDirs(r), signal, timeoutMs: heavy ? 600000 : 150000 });
     } finally { release(); }
   }
   profileDirs(r) {
@@ -380,7 +384,7 @@ function envText(r) {
   const tools = r.workspace ? r.tools : 'none';
   const where = 'Carpeta del proyecto: ' + r.workspace + '. ';
   return tools === 'none'
-    ? 'No tienes herramientas ni acceso a archivos en esta sala: solo conversación. Tu directorio de trabajo es una carpeta temporal vacía que cambia en cada turno.' + (r.workspace ? ' La sala apunta a ' + r.workspace + ', pero las herramientas están desactivadas.' : '')
+    ? 'No tienes herramientas ni acceso a archivos en esta sala: solo conversación.' + (r.workspace ? ' Tu directorio de trabajo es ' + r.workspace + ', pero las herramientas están desactivadas.' : ' Tu directorio de trabajo es una carpeta temporal vacía que cambia en cada turno.')
     : tools === 'read' ? where + 'Es tu directorio de trabajo y puedes LEER archivos (solo lectura).'
     : where + 'Es tu directorio de trabajo: puedes leer, editar y crear archivos dentro de ella y correr comandos locales. Codex corre en un sandbox sin red; Claude solo tiene comandos de una lista segura más los aprobados.' + (r.allow.length ? ' Reglas ya aprobadas: ' + r.allow.join(', ') + '.' : '');
 }

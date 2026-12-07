@@ -2,7 +2,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Store } from './orchestrator.mjs';
 import { codexDefaults, ENGINES, EFFORTS, TOOL_LEVELS, SAFE_BASH, HARD_DENY } from './engines.mjs';
 export { parseReply } from './engines.mjs';
@@ -37,10 +37,10 @@ async function readJSON(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw fail(400, 'JSON inválido.'); }
 }
 
-export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles') } = {}) {
+export async function createApp({ real = false, port = 3871, dataFile = null, notify = null, profilesDir = join(ROOT, 'data', 'profiles'), defaultWorkspace = '' } = {}) {
   const host = '127.0.0.1:' + port, origin = 'http://' + host;
   const codex = real ? await codexDefaults() : { model: '', effort: '' };
-  const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir });
+  const store = new Store(dataFile, { real, codex, notify: notify ?? (real ? windowsToast : () => {}), profilesDir, defaultWorkspace });
   await store.load();
   const routes = [
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],
@@ -99,7 +99,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   if (args.some(x => x !== '--real' && !/^--port=\d{2,5}$/.test(x))) { console.error('Uso: node server.mjs [--real] [--port=3871]'); process.exit(2); }
   const port = Number(args.find(x => x.startsWith('--port='))?.slice(7) || 3871), real = args.includes('--real');
-  const app = await createApp({ real, port, dataFile: join(ROOT, 'data', real ? 'rooms.json' : 'rooms-demo.json') });
+  const app = await createApp({ real, port, dataFile: join(ROOT, 'data', real ? 'rooms.json' : 'rooms-demo.json'),
+    // Raíz del proyecto relativa a este archivo: sigue funcionando si se mueve la carpeta. MESA_WORKSPACE la sustituye.
+    defaultWorkspace: resolve(process.env.MESA_WORKSPACE || ROOT) });
   if (!app.store.rooms.size) app.store.createRoom({ name: 'General' });
   app.on('error', e => { console.error('No se pudo abrir el servidor:', e.code); process.exitCode = 1; })
     .listen(port, '127.0.0.1', () => console.log('Mesa de Agentes · ' + (real ? 'MODO REAL' : 'DEMO') + ' · http://127.0.0.1:' + port + (real && app.store.codex.model ? ' · Codex: ' + app.store.codex.model : '')));
