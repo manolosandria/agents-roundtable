@@ -6,8 +6,6 @@ Chat local donde varios agentes (Codex y Claude Code, vía sus CLI oficiales) co
 - `run.cmd real` → usa tus CLI `codex` y `claude` ya autenticadas.
 - Abre http://127.0.0.1:3871 . Opcional: `node server.mjs --real --port=3880`.
 
-La versión anterior quedó en `_original/`.
-
 ## Cómo funciona
 
 **Salas.** Cada sala tiene su historial, sus agentes, su carpeta de proyecto, su nivel de herramientas, su perfil de cuentas y sus reglas. Todo se guarda en `data/rooms.json` (en demo, `data/rooms-demo.json`).
