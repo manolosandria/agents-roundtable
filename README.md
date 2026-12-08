@@ -1,4 +1,6 @@
-# Mesa de Agentes
+# Agents Roundtable (Mesa de Agentes)
+
+*A local chat where Codex and Claude Code agents, driven through their official CLIs, work together with you in rooms: an orchestrator splits the work, agents review each other, and you approve anything sensitive.*
 
 Chat local donde varios agentes (Codex y Claude Code, vía sus CLI oficiales) conversan entre sí y contigo, organizados en **salas**. Sin dependencias: solo Node.js 20+.
 
@@ -47,8 +49,17 @@ Las claves de API del entorno (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) nunc
 
 ## Costos y límites
 
-Cada turno es una llamada nueva a la CLI con el historial completo (hasta ~48 KB), sin caché entre turnos. Un debate de 6 turnos son 6 llamadas largas, y con herramientas cada una puede tardar minutos. Las llamadas se hacen **una a la vez entre todas las salas** para no duplicar consumo ni chocar con los límites de tus planes. Baja el tope de turnos si ves que se alargan.
+Cada turno es una llamada nueva a la CLI con el historial de la sala. Para abaratarla:
+- el prompt empieza por un prefijo estable (reglas, entorno, resumen) y deja lo variable al final, así la caché de prompts de la CLI lo reaprovecha;
+- el historial antiguo se comprime automáticamente en un resumen;
+- el orquestador puede repartir **encargos** (`[ENCARGAR nombre=… archivos="…" tarea="…"]`): el agente recibe la tarea sin el historial y responde breve. Hasta 3 en paralelo si sus archivos no se solapan.
+
+El panel muestra dos contadores: **sala** (acumula siempre, con presupuesto) y **sesión** (vuelve a cero al reiniciar el historial). Se guardan las últimas 200 llamadas por agente y tipo (turno, encargo, resumen) para comparar consumos. Los turnos normales van **uno a la vez entre todas las salas**. Baja el tope de turnos si ves que se alargan.
 
 ## Pruebas
 
-`npm test`: debate multi-turno, tope, una vuelta, aprobaciones (sensible→persona, gris→orquestador, repetidas), eco, `[PASO]`, validación HTTP y argumentos de las CLI.
+`npm test`: debate multi-turno, tope, una vuelta, aprobaciones (sensible→persona, gris→orquestador, repetidas), eco, `[PASO]`, encargos, permisos y git por carpeta, contadores de uso, validación HTTP y argumentos de las CLI.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).

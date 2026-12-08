@@ -14,3 +14,5 @@ data/archive/
 # Telemetría de cuenta y captura temporal local.
 data/limits.json
 data/limits-debug.jsonl
+# Notas internas de coordinación de la mesa.
+estado.md
