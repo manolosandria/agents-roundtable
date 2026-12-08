@@ -5,13 +5,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { Store } from './orchestrator.mjs';
 import { LimitsStore } from './limits.mjs';
+import { resolveStatic } from './static.mjs';
 import { codexDefaults, ENGINES, EFFORTS, TOOL_LEVELS, SAFE_BASH, HARD_DENY } from './engines.mjs';
 export { parseReply } from './engines.mjs';
 
 const LIMIT = 64000;
 const UPLOAD_LIMIT = Math.ceil(10 * 1024 * 1024 * 4 / 3) + 4096;   // 10 MB en base64 + JSON
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
-const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // Notificación nativa de Windows. Título y cuerpo viajan por variables de entorno, nunca dentro del script.
@@ -75,9 +75,10 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
     const send = (status, data) => { if (res.destroyed || res.writableEnded) return; res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data)); };
     if (req.headers.host !== host) return send(403, { error: 'Host no permitido.' });
     const url = new URL(req.url, origin);
-    if (req.method === 'GET' && files.has(url.pathname)) {
-      try { const [name, mime] = files.get(url.pathname); res.writeHead(200, { 'Content-Type': mime + '; charset=utf-8' }).end(await readFile(join(ROOT, 'public', name))); }
-      catch { send(500, { error: 'No se pudo abrir la interfaz.' }); }
+    const asset = req.method === 'GET' && resolveStatic(join(ROOT, 'public'), url.pathname);
+    if (asset) {
+      try { const body = await readFile(asset.path); res.writeHead(200, { 'Content-Type': asset.type }).end(body); }
+      catch (e) { send(e.code === 'ENOENT' ? 404 : 500, { error: 'No se pudo abrir la interfaz.' }); }
       return;
     }
     // Eventos en vivo por sala ("*" = todas, para la lista de salas y notificaciones globales)
