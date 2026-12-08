@@ -87,8 +87,13 @@ function drawUsage() {
   el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
   const left = Math.max(budget - used, 0);
   const cost = num(u.total.costUsd);
-  el('usage-sum').textContent = `${tok(used)} de ${tok(budget)} · quedan ${tok(left)}` + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
-  box.title = `Entrada ${num(u.total.input)} · caché ${num(u.total.cached)} · salida ${num(u.total.output)}`;
+  const s = u.session && typeof u.session === 'object' ? u.session : null;
+  const sUsed = s ? num(s.input) + num(s.output) : 0, sCost = s ? num(s.costUsd) : 0;
+  const since = s?.since != null && !Number.isNaN(new Date(s.since).getTime()) ? new Date(s.since).toLocaleString('es-MX') : '';
+  el('usage-sum').textContent = (s ? `sesión ${tok(sUsed)}` + (sCost ? ` ($${sCost.toFixed(2)})` : '') + ' · sala ' : '')
+    + `${tok(used)} de ${tok(budget)} · quedan ${tok(left)}` + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
+  box.title = (s ? `Sesión${since ? ' desde ' + since : ''}: entrada ${num(s.input)} · caché ${num(s.cached)} · salida ${num(s.output)}\nSala: ` : '')
+    + `Entrada ${num(u.total.input)} · caché ${num(u.total.cached)} · salida ${num(u.total.output)}`;
   const list = el('usage-agents'); list.replaceChildren();
   const entries = Object.entries(u.byAgent || {}).filter(([, e]) => e && typeof e === 'object')
     .sort(([, a], [, b]) => (num(b.input) + num(b.output)) - (num(a.input) + num(a.output)));

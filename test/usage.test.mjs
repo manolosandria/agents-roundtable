@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseReply, usageFrom, normalizeUsage } from '../engines.mjs';
-import { Store, buildPrompt, approvalPrompt } from '../orchestrator.mjs';
+import { Store, buildPrompt, approvalPrompt, usageReport } from '../orchestrator.mjs';
 
 test('salidas simuladas de Codex y Claude normalizan caché y coste sin duplicarlos', () => {
   const codex = [
@@ -95,6 +95,9 @@ test('compresión cuenta por separado y los tokens persisten al recargar', async
   store.callCLI = async () => ({ text: 'Resumen', usage: { input: 50, cached: 3, output: 10, costUsd: 0.01 } });
   await store.compact(r.id);
   assert.equal(r.usage.byAgent._summary.turns, 1);
+  assert.equal(r.usage.calls[0].kind, 'summary');
+  assert.equal(r.usage.session.input, 50);
+  assert.equal(r.usage.session.costUsd, 0.01);
   assert.equal(r.usage.total.costUsd, 0.01);
   await store.flush();
   const loaded = new Store(file); await loaded.load();
@@ -104,4 +107,72 @@ test('compresión cuenta por separado y los tokens persisten al recargar', async
   await writeFile(file, JSON.stringify(data));
   const legacy = new Store(file); await legacy.load();
   assert.deepEqual(legacy.room(r.id).usage.total, { input: 0, cached: 0, output: 0 });
+});
+
+test('sesión acumula uso y reset la cierra sin perder totales ni llamadas', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-session-'));
+  const store = new Store(null, { archiveDir: dir }), r = store.createRoom({});
+  const a = r.agents[1];
+  store.recordUsage(r, a, { input: 100, cached: 30, output: 5, costUsd: 0.02 });
+  store.recordUsage(r, a, { input: 40, cached: 10, output: 2 });
+  const closed = structuredClone(r.usage.session);
+  assert.deepEqual(closed, { input: 140, cached: 40, output: 7, costUsd: 0.02, since: closed.since });
+  await store.reset(r.id);
+  assert.deepEqual(r.usage.total, { input: 140, cached: 40, output: 7, costUsd: 0.02 });
+  assert.deepEqual(r.usage.session, { input: 0, cached: 0, output: 0, since: r.usage.session.since });
+  assert.ok(r.usage.session.since >= closed.since);
+  assert.equal(r.usage.calls.length, 2);
+  assert.equal(r.messages.length, 1);
+  assert.equal(r.messages[0].role, 'system');
+  assert.deepEqual(r.messages[0].session, closed);
+  assert.match(r.messages[0].text, /entrada 140, caché 40, salida 7, coste USD 0.02/);
+  store.recordUsage(r, a, { input: 1, cached: 2, output: 3 });
+  assert.equal(r.usage.session.input, 1);
+  assert.equal(r.usage.total.input, 141);
+});
+
+test('migración añade sesión vacía y llamadas sin atribuir totales antiguos', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-legacy-session-'));
+  const file = join(dir, 'rooms.json');
+  const store = new Store(null), r = store.createRoom({});
+  store.recordUsage(r, r.agents[1], { input: 90, cached: 20, output: 4 });
+  delete r.usage.session; delete r.usage.calls;
+  await writeFile(file, JSON.stringify({ rooms: [r] }));
+  const before = Date.now(), loaded = new Store(file);
+  await loaded.load();
+  const usage = loaded.room(r.id).usage;
+  assert.deepEqual(usage.total, r.usage.total);
+  assert.deepEqual(usage.byAgent, r.usage.byAgent);
+  assert.deepEqual(usage.calls, []);
+  assert.deepEqual(usage.session, { input: 0, cached: 0, output: 0, since: usage.session.since });
+  assert.ok(usage.session.since >= before && usage.session.since <= Date.now());
+});
+
+test('reply clasifica turnos, encargos y fallos; informe promedia entrada por agente y tipo', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  const a = r.agents[1], b = r.agents[2], signal = new AbortController().signal;
+  store.callCLI = async () => ({ text: 'ok', usage: { input: 100, cached: 900, output: 5 } });
+  await store.reply(r, a, '', signal);
+  store.callCLI = async () => ({ text: 'ok', usage: { input: 200, cached: 0, output: 10 } });
+  await store.reply(r, a, '', signal);
+  await store.reply(r, a, '', signal, { task: true });
+  store.callCLI = async () => { throw Object.assign(Error('fallo'), { usage: { input: 50, output: 2 } }); };
+  await assert.rejects(store.reply(r, b, '', signal, { task: true }), /fallo/);
+  assert.deepEqual(r.usage.calls.map(c => [c.agent, c.kind]), [[a.id, 'turn'], [a.id, 'turn'], [a.id, 'task'], [b.id, 'task']]);
+  assert.deepEqual(r.usage.calls[0], { agent: a.id, kind: 'turn', input: 100, cached: 900, output: 5, at: r.usage.calls[0].at });
+  assert.ok(Number.isFinite(r.usage.calls[0].at));
+  const report = usageReport(r);
+  assert.match(report, /Codex\/turn: 150 \(2\)/);
+  assert.match(report, /Codex\/task: 200 \(1\)/);
+  assert.match(report, /Claude\/task: 50 \(1\)/);
+});
+
+test('llamadas retiene solo las últimas 200 y calcula medias sobre esa ventana', () => {
+  const store = new Store(null), r = store.createRoom({}), a = r.agents[1];
+  for (let input = 0; input < 205; input++) store.recordUsage(r, a, { input, output: 0 });
+  assert.equal(r.usage.calls.length, 200);
+  assert.equal(r.usage.calls[0].input, 5);
+  assert.equal(r.usage.calls.at(-1).input, 204);
+  assert.match(usageReport(r), /Codex\/turn: 105 \(200\)/);
+  assert.equal(r.usage.session.input, 20910);
 });

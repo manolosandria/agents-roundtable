@@ -187,7 +187,8 @@ test('reset archiva mensajes y resumen antes de vaciar; permite conservar o quit
   const archived = JSON.parse(await readFile(join(dir, files[0]), 'utf8'));
   assert.deepEqual(archived.messages, before);
   assert.equal(archived.summary.text, 'Resumen previo');
-  assert.equal(r.messages.length, 0);
+  assert.equal(r.messages.length, 1);
+  assert.equal(r.messages[0].kind, 'session');
   assert.equal(r.summary.text, 'Resumen previo');
   assert.equal((await call('POST', `/api/rooms/${r.id}/reset`, { keepSummary: false })).status, 200);
   assert.equal(r.summary, null);

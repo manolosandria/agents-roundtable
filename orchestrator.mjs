@@ -19,7 +19,8 @@ const CONTEXT_CHARS = 48000;           // historial que viaja a cada agente
 const COMPACT_CHARS = 30000, SUMMARY_CHARS = 4000, KEEP_MESSAGES = 8;
 const MAX_LOG = 300;
 const DRAFT_MS = 120;                  // ritmo máximo de eventos de borrador en vivo
-const blankUsage = () => ({ budget: 1_000_000, total: { input: 0, cached: 0, output: 0 }, byAgent: {} });
+const blankSession = () => ({ input: 0, cached: 0, output: 0, since: Date.now() });
+const blankUsage = () => ({ budget: 1_000_000, total: { input: 0, cached: 0, output: 0 }, session: blankSession(), calls: [], byAgent: {} });
 export const LIMITS = { maxTurns: [1, 30], maxAgents: 8 };
 const PASS = /^\s*\[PASO\]\s*$/i, CONSENSUS = /\[CONSENSO\]/i;
 const APPROVAL = /\[APROBAR:\s*([^\]\n]{1,2000})\]/i;
@@ -143,6 +144,8 @@ export class Store {
         // Las aprobaciones antiguas de bloqueos no pueden seguir siendo permanentes.
         room.allow = room.allow.filter(rule => !isHardDeniedRule(rule));
         if (!room.usage?.total || !room.usage?.byAgent) room.usage = blankUsage();
+        room.usage.session ||= blankSession();
+        room.usage.calls = Array.isArray(room.usage.calls) ? room.usage.calls.slice(-200) : [];
         this.rooms.set(r.id, room);
       }
     } catch (e) { if (e.code !== 'ENOENT') console.error('No pude leer', this.file, '- empiezo vacío.'); }
@@ -701,6 +704,9 @@ export class Store {
       await writeFile(archive, JSON.stringify({ roomId: r.id, at: Date.now(), messages: r.messages, summary: r.summary }, null, 2), { flag: 'wx' });
       r.messages = [];
       if (!keepSummary) r.summary = null;
+      const session = r.usage.session || blankSession();
+      r.usage.session = blankSession();
+      this.push(r, { role: 'system', kind: 'session', session: { ...session }, text: `Sesión cerrada: entrada ${session.input}, caché ${session.cached}, salida ${session.output}${session.costUsd !== undefined ? ', coste USD ' + session.costUsd : ''}.` });
       this.touch(r);
       await this.flush();
       return { ok: true, summary: r.summary };
@@ -745,11 +751,17 @@ export class Store {
       if (!task) this.emit(r.id, { type: 'draft', draft: null, agentId: agent.id });
     }
   }
-  recordUsage(r, agent, value) {
+  recordUsage(r, agent, value, { task = false } = {}) {
     const usage = normalizeUsage(value);
     if (!usage) return;
     r.usage ||= blankUsage();
+    r.usage.session ||= blankSession();
+    r.usage.calls ||= [];
     const id = agent.id || '_summary';
+    const at = Date.now();
+    const kind = id === '_summary' ? 'summary' : task ? 'task' : 'turn';
+    r.usage.calls.push({ agent: id, kind, input: usage.input, cached: usage.cached, output: usage.output, at });
+    r.usage.calls = r.usage.calls.slice(-200);
     const prev = Object.hasOwn(r.usage.byAgent, id) ? r.usage.byAgent[id] : null;
     const entry = prev || { input: 0, cached: 0, output: 0, turns: 0, last: null, samples: [] };
     const samples = (entry.samples || []).slice(-31);
@@ -758,16 +770,18 @@ export class Store {
     const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : null;
     const tokens = usage.input + usage.cached + usage.output;
     entry.name = agent.name || id;
-    entry.last = { ...usage, at: Date.now(), warning: usage.input + usage.cached > 150_000 || (median !== null && tokens > median * 3) };
+    entry.last = { ...usage, at, warning: usage.input + usage.cached > 150_000 || (median !== null && tokens > median * 3) };
     entry.samples = [...samples, tokens].slice(-31);
     entry.turns++;
     for (const key of ['input', 'cached', 'output']) {
       entry[key] += usage[key];
       r.usage.total[key] += usage[key];
+      r.usage.session[key] += usage[key];
     }
     if (usage.costUsd !== undefined) {
       entry.costUsd = (entry.costUsd || 0) + usage.costUsd;
       r.usage.total.costUsd = (r.usage.total.costUsd || 0) + usage.costUsd;
+      r.usage.session.costUsd = (r.usage.session.costUsd || 0) + usage.costUsd;
     }
     r.usage.byAgent[id] = entry;
     this.touch(r);
@@ -776,10 +790,10 @@ export class Store {
   async measuredCLI(r, agent, options) {
     let result;
     try { result = await this.callCLI(agent, options); }
-    catch (e) { this.recordUsage(r, agent, e.usage); throw e; }
+    catch (e) { this.recordUsage(r, agent, e.usage, options); throw e; }
     // Admite adaptadores antiguos y simulaciones que aún devuelven solo texto.
     if (typeof result === 'string') return result;
-    this.recordUsage(r, agent, result?.usage);
+    this.recordUsage(r, agent, result?.usage, options);
     return result?.text;
   }
   async callCLI(agent, options) {
@@ -836,9 +850,17 @@ function envText(r) {
 }
 export function usageReport(r) {
   const entries = Object.values(r.usage?.byAgent || {});
+  const groups = new Map();
+  for (const call of r.usage?.calls || []) {
+    const key = JSON.stringify([call.agent, call.kind]);
+    const group = groups.get(key) || { agent: call.agent, kind: call.kind, input: 0, count: 0 };
+    group.input += call.input; group.count++;
+    groups.set(key, group);
+  }
+  const averages = [...groups.values()].map(g => `${r.usage?.byAgent?.[g.agent]?.name || g.agent}/${g.kind}: ${Math.round(g.input / g.count)} (${g.count})`);
   return 'Tokens (entrada/caché/salida; presupuesto excluye caché): ' + (entries.length ? entries.map(e =>
     `${e.last?.warning ? '⚠' : ''}${e.name}: últ ${e.last?.input || 0}/${e.last?.cached || 0}/${e.last?.output || 0}, total ${e.input}/${e.cached}/${e.output}`
-  ).join('; ') : 'sin datos medidos') + '.';
+  ).join('; ') : 'sin datos medidos') + '.\nMedia de entrada por agente/kind (últimas 200 llamadas; n): ' + (averages.join('; ') || 'sin datos medidos') + '.';
 }
 function promptPrefix(r, agent) {
   const active = r.agents.filter(a => a.active);
