@@ -11,18 +11,47 @@ async function api(method, path, body, signal) {
   return out;
 }
 let lastRoomId = null, lastPending = 0;
-// Iconos (i): el clic fija/cierra el texto; el hover lo muestra por CSS.
+// Iconos (i): el globo es un popover (capa superior, no lo recorta ningún panel) colocado junto al botón.
+// Hover/foco lo muestran; el clic lo fija o lo cierra; Esc y clic fuera lo cierran.
+const infoTip = o => o.querySelector(':scope > .info-text');
+function showInfo(o) {
+  const b = o.firstElementChild, t = infoTip(o); if (!t) return;
+  if (!t.hasAttribute('popover')) t.setAttribute('popover', 'manual');
+  if (!t.matches(':popover-open')) t.showPopover();
+  const r = b.getBoundingClientRect(), w = t.offsetWidth, hgt = t.offsetHeight, m = 8;
+  let left = r.right - w; // por defecto alineado al borde derecho del (i); si no cabe, se desplaza
+  left = Math.max(m, Math.min(left, innerWidth - w - m));
+  let top = r.bottom + 6;
+  if (top + hgt > innerHeight - m) top = Math.max(m, r.top - hgt - 6); // no cabe debajo: arriba
+  t.style.left = left + 'px'; t.style.top = top + 'px';
+  b.setAttribute('aria-expanded', 'true');
+}
+function hideInfo(o) {
+  const t = infoTip(o); if (t?.matches(':popover-open')) t.hidePopover();
+  o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false');
+}
+const hideAllInfo = except => { for (const o of document.querySelectorAll('.info')) if (o !== except) hideInfo(o); };
+let infoTimer = 0;
+document.addEventListener('mouseover', e => { const o = e.target.closest?.('.info'); if (!o) return; clearTimeout(infoTimer); hideAllInfo(o); showInfo(o); });
+document.addEventListener('mouseout', e => {
+  const o = e.target.closest?.('.info'); if (!o || o.contains(e.relatedTarget)) return;
+  infoTimer = setTimeout(() => { if (!o.classList.contains('open') && !o.matches(':focus-within')) hideInfo(o); }, 150);
+});
+document.addEventListener('focusin', e => { const o = e.target.closest?.('.info'); if (o) { hideAllInfo(o); showInfo(o); } });
+document.addEventListener('focusout', e => { const o = e.target.closest?.('.info'); if (o && !o.classList.contains('open') && !o.contains(e.relatedTarget)) hideInfo(o); });
 document.addEventListener('click', e => {
-  const b = e.target.closest?.('.info-btn');
-  for (const o of document.querySelectorAll('.info.open')) if (!b || o !== b.parentElement) { o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false'); }
-  if (b) { const open = b.parentElement.classList.toggle('open'); b.setAttribute('aria-expanded', open); }
+  const b = e.target.closest?.('.info-btn'), o = b?.parentElement;
+  const wasOpen = o?.classList.contains('open');
+  hideAllInfo();
+  if (o && !wasOpen) { o.classList.add('open'); showInfo(o); }
 });
-document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  for (const o of document.querySelectorAll('.info.open')) { o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false'); }
-});
-// Modales: se cierran con [data-close] o con clic en el fondo.
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAllInfo(); });
+addEventListener('resize', () => hideAllInfo());
+// Solo cierra los (i) que están dentro de lo que se desplaza: el autoscroll del chat no debe cerrarlos.
+addEventListener('scroll', e => { for (const o of document.querySelectorAll('.info')) if (e.target.contains?.(o)) hideInfo(o); }, true);
+// Modales: se cierran con [data-close] o con clic en el fondo; al cerrarse no dejan globos (i) flotando.
 for (const d of document.querySelectorAll('dialog.modal')) {
+  d.addEventListener('close', () => { for (const o of d.querySelectorAll('.info')) hideInfo(o); });
   d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
 }
 // Confirmación propia (sustituye a confirm): devuelve true si se pulsa el botón principal.
@@ -52,14 +81,33 @@ function applyFolds() {
   const st = foldState();
   for (const head of document.querySelectorAll('[data-fold-head]')) {
     const n = head.dataset.foldHead, btn = head.querySelector('.fold-btn');
-    setFold(n, n in st ? st[n] : !narrowMq.matches);
+    setFold(n, n in st ? st[n] : n === 'usage' ? false : !narrowMq.matches); // Tokens empieza plegado: una sola cifra
     if (n === 'rooms') btn.disabled = narrowMq.matches; // en estrecha las salas las abre la barra «Salas ▾»
   }
   if (lastPending) setFold('approvals', true); // con algo pendiente, Aprobaciones nunca queda oculta
 }
-for (const btn of document.querySelectorAll('.fold-btn')) btn.onclick = () => setFold(btn.closest('[data-fold-head]').dataset.foldHead, btn.getAttribute('aria-expanded') !== 'true', true);
+for (const btn of document.querySelectorAll('[data-fold-head] .fold-btn')) btn.onclick = () => setFold(btn.closest('[data-fold-head]').dataset.foldHead, btn.getAttribute('aria-expanded') !== 'true', true);
 narrowMq.addEventListener('change', applyFolds);
 applyFolds();
+// Agentes: compactos (solo nombre) o con detalle; se recuerda en localStorage.
+const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* solo en memoria */ } };
+function setAgentsDetail(on, save = false) {
+  el('agents-mode').setAttribute('aria-expanded', on); el('agents').classList.toggle('detail', on);
+  if (save) lsSet('mesa-agents-detail', on ? '1' : '0');
+}
+setAgentsDetail(lsGet('mesa-agents-detail', '0') === '1');
+el('agents-mode').onclick = () => setAgentsDetail(el('agents-mode').getAttribute('aria-expanded') !== 'true', true);
+// Tokens plegado: una cifra que cambia en ciclo al pulsarla.
+const USAGE_MODES = ['session', 'cost', 'avg'];
+let usageMode = USAGE_MODES.includes(lsGet('mesa-usage-mode')) ? lsGet('mesa-usage-mode') : 'session';
+let usageCycle = {};
+function drawCycle() {
+  const [v, l] = usageCycle[usageMode] || ['—', ''];
+  el('u-cycle-val').textContent = v; el('u-cycle-lbl').textContent = l;
+  el('u-cycle').setAttribute('aria-label', `${l}: ${v}. Pulsa para cambiar de valor`);
+}
+el('u-cycle').onclick = () => { usageMode = USAGE_MODES[(USAGE_MODES.indexOf(usageMode) + 1) % USAGE_MODES.length]; lsSet('mesa-usage-mode', usageMode); drawCycle(); };
 const status = msg => { el('status').textContent = msg || ''; };
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { status(e.message); } };
 const time = t => new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
@@ -122,6 +170,8 @@ function drawUsage() {
   el('u-session').textContent = tok(sUsed);
   el('u-cost').textContent = sCost ? '$' + sCost.toFixed(2) : '—';
   el('u-avg').textContent = avg ? tok(avg) : '—';
+  usageCycle = { session: [tok(sUsed), 'sesión'], cost: [sCost ? '$' + sCost.toFixed(2) : '—', 'coste'], avg: [avg ? tok(avg) : '—', 'entrada/llamada'] };
+  drawCycle();
   const pct = budget ? used / budget * 100 : 0;
   el('u-budget').hidden = !budget;
   el('usage-arc').style.width = Math.min(pct, 100).toFixed(1) + '%';
@@ -134,6 +184,8 @@ function drawUsage() {
   const list = el('usage-agents'); list.replaceChildren();
   const entries = Object.entries(u.byAgent || {}).filter(([, e]) => e && typeof e === 'object')
     .sort(([, a], [, b]) => (num(b.input) + num(b.output)) - (num(a.input) + num(a.output)));
+  const warns = entries.filter(([, e]) => e.last?.warning === true).length;
+  el('usage-warn').hidden = !warns; el('usage-warn').textContent = warns > 1 ? '⚠ ' + warns : '⚠';
   for (const [id, e] of entries) {
     const name = id === '_summary' ? 'Resúmenes' : room.agents.find(a => a.id === id)?.name || e.name || id;
     const warn = e.last?.warning === true;
@@ -197,8 +249,9 @@ function drawRun() {
 }
 function drawAgents() {
   const box = el('agents'); box.replaceChildren();
+  el('agents-count').textContent = 'Agentes · ' + room.agents.length;
   for (const a of room.agents) {
-    const chip = h('div', { className: 'chip ' + a.engine + (a.active ? '' : ' off') + (a.role === 'orchestrator' ? ' orch' : '') + (a.id === speaking ? ' speaking' : ''), title: (a.persona || 'Sin rol') + '\nModelo: ' + (a.model || 'por defecto') + '\nEsfuerzo: ' + (a.effort || 'por defecto') },
+    const chip = h('div', { tabIndex: 0, className: 'chip ' + a.engine + (a.active ? '' : ' off') + (a.role === 'orchestrator' ? ' orch' : '') + (a.id === speaking ? ' speaking' : ''), title: (a.persona || 'Sin rol') + '\nModelo: ' + (a.model || 'por defecto') + '\nEsfuerzo: ' + (a.effort || 'por defecto') },
       h('b', { textContent: (a.role === 'orchestrator' ? '★ ' : '') + a.name }),
       h('small', { textContent: ENG[a.engine] + ' · ' + (a.model || 'modelo por defecto') + ' · ' + (a.effort || 'esfuerzo por defecto') }));
     const toggle = h('button', { type: 'button', className: 'mini', textContent: a.active ? 'Pausar' : 'Activar' });

@@ -233,6 +233,32 @@ select{padding:0 .7rem}
 .block{padding-bottom:4px}.block.folded{padding-bottom:2px}
 #panel-approvals{padding:2px 6px 4px}
 #approvals{max-height:28dvh}
-.rooms.open .fold-body[hidden]{display:block!important}
+.rooms.open #room-list[hidden]{display:block!important}
 .rooms .fold-head{margin-bottom:6px}
+.agents-row{gap:4px}
 }
+/* --- tooltips (i) como popover: capa superior, posición fija calculada en app.js --- */
+.info-text:not([popover]){display:none}
+.info-text[popover]{position:fixed;inset:auto;margin:0;right:auto;width:min(240px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;z-index:100;color:var(--ink)}
+.info-text[popover]:not(:popover-open){display:none}
+.info-text[popover]:popover-open{display:block}
+.rooms .info-text[popover]{width:min(240px,calc(100vw - 16px))}
+/* --- agentes compactos --- */
+.agents-row{display:flex;align-items:center;gap:6px;flex:none;min-width:0}
+.agents-row{margin:6px 0}.agents-row .agents{flex:1;min-width:0;margin:0}
+#agents-mode{flex:none;white-space:nowrap;font-size:.8rem;font-weight:600}
+.agents:not(.detail) .chip{padding:2px 10px}
+.agents:not(.detail) .chip small{display:none}
+.agents:not(.detail) .chip:hover small,.agents:not(.detail) .chip:focus-within small{display:inline}
+.agents:not(.detail) .chip:hover,.agents:not(.detail) .chip:focus-within{position:relative}
+/* --- Tokens: una cifra grande al plegar, el resto al desplegar --- */
+#usage .u-cycle{display:none;width:100%;min-height:0;padding:2px 6px;margin:0;border:0;border-radius:10px;background:transparent;box-shadow:none;text-align:center;font:inherit;line-height:1.2;cursor:pointer}
+#usage .u-cycle:hover{background:rgba(255,255,255,.6)}
+#usage.folded .u-cycle{display:block}
+.u-cycle b{display:block;font-size:1.4rem;line-height:1.15}.u-cycle small{color:var(--muted);font-size:.7rem}
+#usage.folded .fold-body2,#usage.folded~#all-usage,#usage.folded~#limits{display:none}
+#usage .budget{margin-top:2px}.budget .bar{height:5px}
+.warn-dot{color:var(--warn);font-weight:700;font-size:.78rem;letter-spacing:0}
+.warn-dot[hidden]{display:none}
+#enable-notif{display:block;max-width:100%;box-sizing:border-box;height:auto;min-height:32px;padding:.35rem .6rem;white-space:normal;text-align:center;line-height:1.2;overflow-wrap:anywhere}
+@media(prefers-reduced-transparency:reduce){.info-text[popover]{background:#f4fbfe}}
