@@ -117,7 +117,7 @@ export function folderGitRules(rules, folders) {
 export function isHardDeniedRule(rule) {
   return HARD_DENY.includes(rule.replace(/^Bash\(git -C "[^"]+" /, 'Bash(git '));
 }
-export function claudeArgs({ model, effort, tools, allow = [], workspace = '', extraFolders = [], attachmentsDir = '', task = false }, mcpFile) {
+export function claudeArgs({ model, effort, tools, allow = [], deny: deniedRules = [], workspace = '', extraFolders = [], attachmentsDir = '', task = false }, mcpFile) {
   // Un encargo no hereda aprobaciones de Bash que puedan ampliar Git.
   const extra = allow.filter(r => RULE.test(r) && (!task || !/^Bash(?:\(|$)/.test(r)));
   const taskGit = [...READ_GIT, 'Bash(git rev-parse --show-toplevel)', 'Bash(git rev-parse --git-dir)'];
@@ -137,6 +137,8 @@ export function claudeArgs({ model, effort, tools, allow = [], workspace = '', e
     : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...safe, ...gitRules(safe), ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
   // Bloqueos duros para Claude salvo que la persona/orquestador haya aprobado exactamente esa regla.
   const deny = [
+    ...deniedRules.filter(r => typeof r === 'string' && RULE.test(r)),
+    ...gitRules(deniedRules.filter(r => typeof r === 'string' && RULE.test(r))),
     ...taskDeny, ...gitRules(taskDeny),
     ...(tools === 'write' ? [...HARD_DENY, ...gitRules(HARD_DENY)].filter(d => !extra.includes(d)) : []),
     ...(tools === 'read' ? [...HARD_DENY, ...gitRules(HARD_DENY)].filter(d => !readExtra.includes(d)) : []),
@@ -332,7 +334,7 @@ export function progressFrom(engine, ev, state) {
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], tools, allow = [], network = false, attachmentsDir = '', images = [], profile = null, signal, task = false, timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
+export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], tools, allow = [], deny = [], network = false, attachmentsDir = '', images = [], profile = null, signal, task = false, timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   let usage = null;
   try {
@@ -343,7 +345,7 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
     if (workspace && !WORKSPACE_PATH.test(workspace)) throw fail(400, 'Carpeta del proyecto inválida.');
     if (!Array.isArray(extraFolders) || extraFolders.length > 5 || extraFolders.some(path => typeof path !== 'string' || !WORKSPACE_PATH.test(path))) throw fail(400, 'Carpetas adicionales inválidas.');
     for (const path of [attachmentsDir, ...images]) if (path && !WORKSPACE_PATH.test(path)) throw fail(400, 'Ruta de adjunto inválida.');
-    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, network, workspace: workspace || '', extraFolders, attachmentsDir, images, task };
+    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, deny, network, workspace: workspace || '', extraFolders, attachmentsDir, images, task };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
     let args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
     if (agent.engine === 'claude') {

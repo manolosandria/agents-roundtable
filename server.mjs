@@ -51,6 +51,10 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
   store.onLimits = (engine, value) => limits.update(engine, value);
   store.onEventShape = shape => limits.debug(shape);
   const routes = [
+    ['GET', /^\/api\/usage$/, () => store.usageOverview()],
+    ['GET', /^\/api\/rooms\/([\w-]+)\/rules$/, ([id]) => store.rules(store.room(id))],
+    ['PATCH', /^\/api\/rooms\/([\w-]+)\/rules$/, ([id], b) => store.updateRules(id, b)],
+    ['GET', /^\/api\/rooms\/([\w-]+)\/history$/, ([id], _, query) => store.roomHistory(id, query)],
     ['GET', /^\/api\/limits$/, () => limits.value],
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],
     ['GET', /^\/api\/rooms$/, () => [...store.rooms.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(r => store.summary(r))],
@@ -109,7 +113,7 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
       try {
         const body = method === 'GET' || method === 'DELETE' ? {} : await readJSON(req, /\/attachments$/.test(url.pathname) ? UPLOAD_LIMIT : LIMIT);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail(400, 'Cuerpo inválido.');
-        return send(200, await fn(m.slice(1), body));
+        return send(200, await fn(m.slice(1), body, url.searchParams));
       } catch (e) { return send(e.status || 500, { error: e.status ? e.message : 'Error interno.' }); }
     }
     send(404, { error: 'No encontrado.' });

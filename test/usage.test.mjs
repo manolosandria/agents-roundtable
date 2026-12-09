@@ -77,11 +77,13 @@ test('alertas comparan contra mediana previa y detectan entrada mayor a 150000',
 
 test('presupuesto es configurable y los contadores de salas son independientes', async () => {
   const store = new Store(null), r = store.createRoom({}), other = store.createRoom({});
-  assert.equal(r.usage.budget, 1_000_000);
+  assert.equal(r.usage.budget, null);
   await store.updateRoom(r.id, { tokenBudget: 500 });
   assert.equal(store.view(r).usage.budget, 500);
-  assert.equal(other.usage.budget, 1_000_000);
-  for (const tokenBudget of [null, '5', 0, -1, 1.5, Infinity]) {
+  assert.equal(other.usage.budget, null);
+  await store.updateRoom(r.id, { tokenBudget: null });
+  assert.equal(r.usage.budget, null);
+  for (const tokenBudget of ['5', 0, -1, 1.5, Infinity]) {
     await assert.rejects(store.updateRoom(r.id, { tokenBudget }), { status: 400 });
   }
 });

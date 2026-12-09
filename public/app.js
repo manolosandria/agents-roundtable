@@ -9,20 +9,17 @@ async function api(method, path, body, signal) {
   if (!res.ok) throw Error(out.error || 'Error ' + res.status);
   return out;
 }
-let lastPending = 0, lastRoomId = null;
-const narrow = matchMedia('(max-width:1000px)');
-function showTab(name) { // name = null: todo cerrado (solo en pantallas estrechas)
-  for (const t of document.querySelectorAll('.tabs [role=tab]')) {
-    const on = t.dataset.tab === name;
-    t.setAttribute('aria-selected', on); t.tabIndex = on || (!name && t.dataset.tab === 'approvals') ? 0 : -1;
-    el('panel-' + t.dataset.tab).hidden = !on;
-  }
+let lastRoomId = null;
+// Iconos (i): el clic fija/cierra el texto; el hover lo muestra por CSS.
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('.info-btn');
+  for (const o of document.querySelectorAll('.info.open')) if (!b || o !== b.parentElement) { o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false'); }
+  if (b) { const open = b.parentElement.classList.toggle('open'); b.setAttribute('aria-expanded', open); }
+});
+// Modales: se cierran con [data-close] o con clic en el fondo.
+for (const d of document.querySelectorAll('dialog.modal')) {
+  d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
 }
-for (const t of document.querySelectorAll('.tabs [role=tab]')) {
-  t.onclick = () => showTab(narrow.matches && t.getAttribute('aria-selected') === 'true' ? null : t.dataset.tab);
-}
-narrow.onchange = () => showTab(narrow.matches ? null : 'approvals');
-if (narrow.matches) showTab(null);
 el('rooms-toggle').onclick = () => {
   const open = el('room-list').parentElement.classList.toggle('open');
   el('rooms-toggle').setAttribute('aria-expanded', open); el('rooms-toggle').textContent = open ? 'Salas ▴' : 'Salas ▾';
@@ -65,7 +62,7 @@ async function openRoom(id) {
 }
 function onEvent(ev) {
   if (!room) return;
-  if (ev.type === 'message') { room.messages.push(ev.message); drawMessage(ev.message, true); if (ev.message.kind === 'approval') refreshRoom(); }
+  if (ev.type === 'message') { room.messages.push(ev.message); drawMessage(ev.message, true); if (ev.message.kind === 'approval') refreshRoom(); if (el('modal-history').open) { clearTimeout(histTimer); histTimer = setTimeout(drawHistory, 500); } }
   else if (ev.type === 'status') { room.running = ev.running; room.status = ev.status; drawRun(); if (!ev.running) loadRooms(); }
   else if (ev.type === 'room') { const { messages } = room; room = { ...ev.room, messages }; drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); }
   else if (ev.type === 'draft') drawDraft(ev.draft);
@@ -79,19 +76,23 @@ function drawUsage() {
   const u = room?.usage, box = el('usage');
   if (!u?.total) { box.hidden = true; return; }
   box.hidden = false;
-  const budget = num(u.budget) || 1_000_000;
   const used = num(u.total.input) + num(u.total.output); // la caché va aparte: cuesta mucho menos
-  const pct = used / budget * 100;
-  el('usage-arc').setAttribute('stroke-dasharray', Math.min(pct, 100).toFixed(2) + ' 100');
-  box.classList.toggle('amber', pct >= 75 && pct < 90); box.classList.toggle('red', pct >= 90);
-  el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
-  const left = Math.max(budget - used, 0);
+  const budget = num(u.budget); // sin presupuesto: no hay porcentaje
   const cost = num(u.total.costUsd);
   const s = u.session && typeof u.session === 'object' ? u.session : null;
-  const sUsed = s ? num(s.input) + num(s.output) : 0, sCost = s ? num(s.costUsd) : 0;
+  const sUsed = s ? num(s.input) + num(s.output) : used, sCost = s ? num(s.costUsd) : cost;
+  const calls = Array.isArray(u.calls) ? u.calls.filter(c => c && num(c.input) + num(c.cached) > 0) : [];
+  const avg = calls.length ? calls.reduce((a, c) => a + num(c.input) + num(c.cached), 0) / calls.length : 0;
+  el('u-session').textContent = tok(sUsed);
+  el('u-cost').textContent = sCost ? '$' + sCost.toFixed(2) : '—';
+  el('u-avg').textContent = avg ? tok(avg) : '—';
+  const pct = budget ? used / budget * 100 : 0;
+  el('u-budget').hidden = !budget;
+  el('usage-arc').style.width = Math.min(pct, 100).toFixed(1) + '%';
+  el('u-budget').classList.toggle('amber', pct >= 75 && pct < 90); el('u-budget').classList.toggle('red', pct >= 90);
+  el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
   const since = s?.since != null && !Number.isNaN(new Date(s.since).getTime()) ? new Date(s.since).toLocaleString('es-MX') : '';
-  el('usage-sum').textContent = (s ? `sesión ${tok(sUsed)}` + (sCost ? ` ($${sCost.toFixed(2)})` : '') + ' · sala ' : '')
-    + `${tok(used)} de ${tok(budget)} · quedan ${tok(left)}` + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
+  el('usage-sum').textContent = `sala ${tok(used)}` + (budget ? ` de ${tok(budget)}` : '') + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
   box.title = (s ? `Sesión${since ? ' desde ' + since : ''}: entrada ${num(s.input)} · caché ${num(s.cached)} · salida ${num(s.output)}\nSala: ` : '')
     + `Entrada ${num(u.total.input)} · caché ${num(u.total.cached)} · salida ${num(u.total.output)}`;
   const list = el('usage-agents'); list.replaceChildren();
@@ -128,21 +129,21 @@ function drawLimits() {
   const box = el('limits');
   if (!limits) { box.hidden = true; return; }
   box.hidden = false;
-  const now = Date.now();
-  for (const [engine, name] of [['claude', 'Claude']]) { // Codex exec no envía rate_limits: sin dona
-    const v = limits[engine] || {}, fig = el('lim-' + engine);
-    const a = windowView(v.primary, v.measuredAt, now), b = windowView(v.secondary, v.measuredAt, now);
-    const ring = (r, view, extra) => `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-bg"/>` +
-      (view.pct != null ? `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-arc ${extra} ${view.cls}" stroke-dasharray="${Math.min(Math.max(view.pct, 0), 100).toFixed(2)} 100" stroke-dashoffset="25"/>`
-        : view.sym ? `<circle cx="21" cy="21" r="${r}" pathLength="100" class="donut-arc ${extra} ${view.cls}"/>` : '');
-    const center = a.pct != null ? (a.text.startsWith('≥') ? '≥' : '') + Math.round(a.pct) + '%' : a.sym || '—';
+  const now = Date.now(), list = el('lim-list'); list.replaceChildren();
+  for (const [engine, name] of [['claude', 'Claude'], ['codex', 'Codex']]) { // mismo formato para los dos; solo se pintan ventanas con datos
+    const v = limits[engine] || {};
+    const wins = [['5 h', windowView(v.primary, v.measuredAt, now)], ['Sem', windowView(v.secondary, v.measuredAt, now)]].filter(([, w]) => w.pct != null || w.sym);
     const measured = Number.isFinite(v.measuredAt) ? 'medido ' + ago(now - v.measuredAt) : 'nunca medido';
-    fig.className = 'lim' + (a.pct == null && b.pct == null && !a.sym && !b.sym ? ' empty' : '') + (a.pct == null && a.sym ? ' ' + (a.cls.match(/red|amber/)?.[0] || 'ok') : '');
-    fig.title = `${name} · 5 h: ${a.text} · semana: ${b.text} · ${measured}`;
-    fig.innerHTML = `<div class="donut-wrap small"><svg viewBox="0 0 42 42" class="donut" aria-hidden="true">${ring(15.9155, a, 'outer')}${ring(10.5, b, 'inner')}</svg><b class="donut-pct"></b></div><figcaption><b></b><span></span><span></span><small></small></figcaption>`;
-    fig.querySelector('.donut-pct').textContent = center;
-    const [n, s1, s2, m] = fig.querySelectorAll('figcaption > *');
-    n.textContent = name; s1.textContent = '5 h: ' + a.text; s2.textContent = 'Semana: ' + b.text; m.textContent = measured;
+    const row = h('div', { className: 'lim-row', title: `${name} · ${measured}` }, h('b', { textContent: name }));
+    if (!wins.length) row.append(h('span', { className: 'caption none', textContent: engine === 'codex' ? 'no informa' : 'sin medir' }));
+    for (const [label, w] of wins) {
+      const cls = (w.cls.match(/red|amber/)?.[0] || '') + (w.cls.includes('old') ? ' old' : '');
+      const pct = w.pct != null ? Math.min(Math.max(w.pct, 0), 100) : 100;
+      row.append(h('span', { className: 'lim-win ' + cls, title: `${label}: ${w.text}` },
+        h('small', { textContent: label }), h('i', { className: 'bar' }, h('b', { style: `width:${pct}%` })),
+        h('small', { textContent: w.pct != null ? (w.text.startsWith('≥') ? '≥' : '') + Math.round(w.pct) + '%' : w.sym })));
+    }
+    list.append(row);
   }
 }
 setInterval(drawLimits, 60e3); // actualiza «hace…» y caduca ventanas reiniciadas
@@ -264,13 +265,12 @@ function drawDraft(d) {
 function drawApprovals() {
   const pending = room.log.filter(l => l.status === 'pending');
   el('pending-count').hidden = !pending.length; el('pending-count').textContent = pending.length;
-  if (pending.length && (pending.length > lastPending || lastRoomId !== room.id)) showTab('approvals');
-  lastPending = pending.length; lastRoomId = room.id;
+  lastRoomId = room.id;
   const box = el('approvals'); box.replaceChildren();
-  if (!pending.length) box.append(h('p', { className: 'caption', textContent: 'Nada pendiente.' }));
+  if (!pending.length) box.append(h('p', { className: 'caption none', textContent: 'Nada pendiente.' }));
   for (const p of pending) {
-    const note = h('input', { placeholder: 'Nota opcional para los agentes' });
-    const ok = h('button', { type: 'button', textContent: 'Aprobar' }), no = h('button', { type: 'button', className: 'danger', textContent: 'Rechazar' });
+    const note = h('input', { placeholder: 'Nota (opcional)' });
+    const ok = h('button', { type: 'button', className: 'primary', textContent: 'Aprobar' }), no = h('button', { type: 'button', className: 'danger', textContent: 'Rechazar' });
     const go = approve => guard(() => api('POST', `/api/rooms/${room.id}/approvals/${p.id}`, { approve, note: note.value }).then(refreshRoom));
     ok.onclick = go(true); no.onclick = go(false);
     box.append(h('div', { className: 'card' },
@@ -279,12 +279,7 @@ function drawApprovals() {
       p.reason ? h('p', { className: 'caption', textContent: p.reason }) : null,
       note, h('div', { className: 'row' }, ok, no)));
   }
-  const log = el('log'); log.replaceChildren();
-  for (const l of [...room.log].reverse()) {
-    log.append(h('p', {}, h('b', { textContent: { pending: '⏳', approved: '✔', denied: '✖' }[l.status] + ' ' + l.agentName + ': ' }),
-      l.request, h('br'), h('small', { textContent: time(l.at) + (l.decidedBy ? ' · decidió ' + l.decidedBy : '') + (l.sensitive.length ? ' · sensible' : '') + (l.reason ? ' · ' + l.reason : '') })));
-  }
-  if (!room.log.length) log.append(h('p', { className: 'caption', textContent: 'Sin decisiones todavía.' }));
+  if (el('modal-history').open) drawHistory();
 }
 const TOOLS_TEXT = {
   none: 'Los agentes solo conversan. Corren en una carpeta temporal vacía.',
@@ -300,10 +295,8 @@ function drawNetwork() {
 function drawSettings() {
   if (document.activeElement?.closest('#room-settings')) return; // no pisar lo que estás editando
   el('s-workspace').value = room.workspace; el('s-tools').value = room.tools; el('s-turns').value = room.maxTurns;
-  el('s-budget').value = room.usage?.budget || 1_000_000;
+  el('s-budget').value = room.usage?.budget || '';
   el('s-profile').value = room.profile; el('s-notify').checked = room.notify;
-  el('s-allow').value = room.allow.join('\n');
-  el('s-sensitive').value = room.sensitive.map(s => s.label + ' | ' + s.pattern).join('\n');
   el('tools-info').textContent = toolsInfo(room.tools);
   drawNetwork(); drawExtra();
   el('profile-info').textContent = room.profile
@@ -347,10 +340,11 @@ el('s-extra').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ad
 el('s-extra').oninput = () => { el('extra-error').textContent = ''; };
 
 // --- acciones ------------------------------------------------------------
+el('new-room-btn').onclick = () => { el('new-room-name').value = ''; el('modal-room').showModal(); el('new-room-name').focus(); };
 el('new-room').onsubmit = guard(async e => {
   e.preventDefault();
   const r = await api('POST', '/api/rooms', { name: el('new-room-name').value });
-  el('new-room-name').value = ''; await openRoom(r.id);
+  el('modal-room').close(); await openRoom(r.id);
 });
 // Renombrar en el sitio: Enter o salir del campo guarda, Esc cancela; vacío o igual deja el nombre anterior.
 // En la lista se sustituye el botón entero (un <input> dentro de un <button> no recibe bien las teclas).
@@ -458,19 +452,22 @@ el('composer').addEventListener('drop', e => {
 });
 el('prompt').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) el('composer').requestSubmit(); };
 el('stop').onclick = guard(() => api('POST', `/api/rooms/${room.id}/stop`));
-el('add-agent').onsubmit = guard(async e => {
+el('agent-btn').onclick = () => { el('agent-error').textContent = ''; el('modal-agent').showModal(); el('a-name').focus(); };
+el('add-agent').onsubmit = async e => {
   e.preventDefault();
-  await api('POST', `/api/rooms/${room.id}/agents`, { name: el('a-name').value.trim(), engine: el('a-engine').value, model: el('a-model').value.trim(), effort: el('a-effort').value, persona: el('a-persona').value, role: el('a-orch').checked ? 'orchestrator' : 'member' });
+  try {
+    await api('POST', `/api/rooms/${room.id}/agents`, { name: el('a-name').value.trim(), engine: el('a-engine').value, model: el('a-model').value.trim(), effort: el('a-effort').value, persona: el('a-persona').value, role: el('a-orch').checked ? 'orchestrator' : 'member' });
+  } catch (err) { el('agent-error').textContent = err.message; return; } // el error se queda en la modal
   for (const id of ['a-name', 'a-model', 'a-persona']) el(id).value = ''; el('a-orch').checked = false;
-  status('Agente añadido.');
-});
+  el('modal-agent').close(); status('Agente añadido.');
+};
 el('room-settings').onsubmit = guard(async e => {
   e.preventDefault();
-  const sensitive = el('s-sensitive').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const i = l.indexOf('|'); return { label: l.slice(0, i).trim(), pattern: l.slice(i + 1).trim() }; });
   room = { ...await api('PATCH', '/api/rooms/' + room.id, {
     // workspace solo si cambia: con carpetas adicionales, el servidor revalida y daría 409 con la sala en marcha
-    ...(el('s-workspace').value.trim() !== room.workspace ? { workspace: el('s-workspace').value } : {}), tools: el('s-tools').value, maxTurns: Number(el('s-turns').value), ...(el('s-budget').value ? { tokenBudget: Number(el('s-budget').value) } : {}), profile: el('s-profile').value,
-    notify: el('s-notify').checked, allow: el('s-allow').value.split('\n').map(x => x.trim()).filter(Boolean), sensitive,
+    ...(el('s-workspace').value.trim() !== room.workspace ? { workspace: el('s-workspace').value } : {}), tools: el('s-tools').value, maxTurns: Number(el('s-turns').value), tokenBudget: el('s-budget').value ? Number(el('s-budget').value) : null, // vacío = sin límite
+    profile: el('s-profile').value,
+    notify: el('s-notify').checked,
   }), messages: room.messages };
   document.activeElement.blur(); drawSettings(); drawUsage(); status('Sala guardada.');
 });
@@ -503,6 +500,96 @@ el('delete-room').onclick = guard(async () => {
   if (rooms[0]) openRoom(rooms[0].id);
 });
 
+// --- historial (modal): búsqueda y filtros sobre mensajes y decisiones de la sala --------
+let histSeq = 0, histTimer = 0;
+const HTYPE = { message: 'Mensaje', approval: 'Aprobación', task: 'Encargo', invocation: 'Invocación', call: 'Llamada' };
+function fillHistoryAgents() {
+  const sel = el('h-agent'), keep = sel.value, ags = room.agents || [];
+  sel.replaceChildren(h('option', { value: '', textContent: 'Todos los agentes' }), ...ags.map(a => h('option', { value: a.id, textContent: a.name })));
+  sel.value = ags.some(a => a.id === keep) ? keep : '';
+}
+async function drawHistory() {
+  const seq = ++histSeq, rid = room.id;
+  const p = new URLSearchParams({ limit: '100' });
+  if (el('h-type').value) p.set('type', el('h-type').value);
+  if (el('h-agent').value) p.set('agent', el('h-agent').value);
+  if (el('h-search').value.trim()) p.set('q', el('h-search').value.trim());
+  let r;
+  try { r = await api('GET', `/api/rooms/${rid}/history?${p}`); } catch (e) { if (seq === histSeq) el('h-count').textContent = e.message; return; }
+  if (seq !== histSeq || !room || room.id !== rid) return; // respuesta tardía
+  el('h-count').textContent = r.total > r.events.length ? `Mostrando los ${r.events.length} más recientes de ${r.total}.` : `${r.total} eventos.`;
+  const line = e => (e.type === 'call' && e.usage ? `${e.text} · entrada ${tok(num(e.usage.input) + num(e.usage.cached))} · salida ${tok(num(e.usage.output))}` : e.text || '')
+    + (e.status ? ` [${e.status}]` : '') + (e.decidedBy ? ` (decidió ${e.decidedBy})` : '') + (e.reason ? ` — ${e.reason}` : '');
+  el('h-list').replaceChildren(...(r.events.length ? r.events.map(e => { const t = line(e); return h('div', { className: 'h-item ' + e.type },
+    h('small', { textContent: new Date(e.at).toLocaleString('es-MX', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) }),
+    h('span', { className: 'tag', textContent: HTYPE[e.type] || e.type }), h('b', { textContent: e.agent }),
+    h('p', { textContent: t.length > 400 ? t.slice(0, 400) + '…' : t })); }) : [h('p', { className: 'caption none', textContent: 'Nada coincide.' })]));
+}
+el('history-btn').onclick = () => { fillHistoryAgents(); drawHistory(); el('modal-history').showModal(); el('h-search').focus(); };
+el('h-search').oninput = () => { clearTimeout(histTimer); histTimer = setTimeout(drawHistory, 250); };
+for (const id of ['h-type', 'h-agent']) el(id).onchange = drawHistory;
+
+// --- reglas (modal): tabla editable o texto, con Deshacer y Guardar ----------------------
+let rulesDraft = { rules: [], sensitive: [] }, rulesText = false, rulesMeta = { agents: [] };
+async function loadRules() {
+  const rid = room.id, d = await api('GET', `/api/rooms/${rid}/rules`);
+  if (!room || room.id !== rid) return;
+  rulesDraft = { rules: (d.rules || []).map(r => ({ ...r })), sensitive: (d.sensitive || []).map(s => ({ ...s })) };
+}
+const who = r => r.agentId ? (room.agents.find(a => a.id === r.agentId)?.name || r.agentId) : r.role ? (r.role === 'orchestrator' ? 'Orquestador' : 'Miembros') : 'Todos';
+const whenStr = t => t ? new Date(t).toLocaleString('es-MX', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+// Texto: una regla por línea; «!» delante = rechazada
+const parseAllow = t => t.split('\n').map(x => x.trim()).filter(Boolean).map(l => l.startsWith('!') ? { rule: l.slice(1).trim(), decision: 'denied' } : { rule: l, decision: 'approved' });
+const mergeRules = parsed => parsed.map(p => rulesDraft.rules.find(r => r.rule === p.rule && r.decision === p.decision) || { ...p, agentId: null, role: null });
+const parseSens = t => t.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const i = l.indexOf('|'); return { label: l.slice(0, i).trim(), pattern: l.slice(i + 1).trim() }; });
+function drawRules() {
+  el('r-error').textContent = '';
+  el('r-table-box').hidden = rulesText; el('r-text-box').hidden = !rulesText;
+  el('r-mode-table').setAttribute('aria-pressed', !rulesText); el('r-mode-text').setAttribute('aria-pressed', rulesText);
+  if (rulesText) {
+    el('s-allow').value = rulesDraft.rules.map(r => (r.decision === 'denied' ? '!' : '') + r.rule).join('\n');
+    el('s-sensitive').value = rulesDraft.sensitive.map(s => s.label + ' | ' + s.pattern).join('\n');
+    return;
+  }
+  const rows = [];
+  const cell = (...k) => h('td', {}, ...k);
+  rulesDraft.rules.forEach((r, i) => {
+    const inp = h('input', { value: r.rule, ariaLabel: 'Regla', placeholder: 'Bash(npm run build:*)' });
+    inp.oninput = () => { r.rule = inp.value; };
+    const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', textContent: '✕' });
+    del.onclick = () => { rulesDraft.rules.splice(i, 1); drawRules(); };
+    const st = h('button', { type: 'button', className: 'state ' + (r.decision === 'denied' ? 'no' : 'ok'), title: 'Clic para alternar', textContent: r.decision === 'denied' ? 'Rechazada' : 'Aprobada' });
+    st.onclick = () => { r.decision = r.decision === 'denied' ? 'approved' : 'denied'; drawRules(); };
+    rows.push(h('tr', {}, cell(inp), cell(st), cell(who(r)), cell(r.decidedBy ? r.decidedBy + (r.decidedAt ? ' · ' + whenStr(r.decidedAt) : '') : '—'), cell(del)));
+  });
+  rulesDraft.sensitive.forEach((s, i) => {
+    const label = h('input', { value: s.label, ariaLabel: 'Etiqueta', placeholder: 'Etiqueta' }), pat = h('input', { value: s.pattern, ariaLabel: 'Patrón regex', placeholder: 'patrón regex', className: 'mono' });
+    label.oninput = () => { s.label = label.value; }; pat.oninput = () => { s.pattern = pat.value; };
+    const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', textContent: '✕' });
+    del.onclick = () => { rulesDraft.sensitive.splice(i, 1); drawRules(); };
+    rows.push(h('tr', {}, cell(h('div', { className: 'two' }, label, pat)), cell(h('span', { className: 'state ask', textContent: 'Pasa por mí' })), cell('Todos los agentes'), cell('Persona'), cell(del)));
+  });
+  if (!rows.length) rows.push(h('tr', {}, h('td', { colSpan: 5, className: 'caption none', textContent: 'Sin reglas.' })));
+  el('r-body').replaceChildren(...rows);
+}
+function syncRulesFromText() { if (rulesText) rulesDraft = { rules: mergeRules(parseAllow(el('s-allow').value)), sensitive: parseSens(el('s-sensitive').value) }; }
+el('rules-btn').onclick = guard(async () => { rulesText = false; await loadRules(); drawRules(); el('modal-rules').showModal(); });
+el('r-mode-table').onclick = () => { syncRulesFromText(); rulesText = false; drawRules(); };
+el('r-mode-text').onclick = () => { rulesText = true; drawRules(); };
+el('r-add-allow').onclick = () => { rulesDraft.rules.push({ rule: '', decision: 'approved', agentId: null, role: null }); drawRules(); el('r-body').querySelector('tr:last-of-type')?.scrollIntoView?.(); };
+el('r-add-sens').onclick = () => { rulesDraft.sensitive.push({ label: '', pattern: '' }); drawRules(); };
+el('r-undo').onclick = guard(async () => { await loadRules(); drawRules(); });
+el('r-save').onclick = async () => {
+  syncRulesFromText();
+  const rules = rulesDraft.rules.filter(r => r.rule.trim()).map(r => ({ ...r, rule: r.rule.trim() })), sensitive = rulesDraft.sensitive.filter(s => s.label.trim() || s.pattern.trim()).map(s => ({ label: s.label.trim(), pattern: s.pattern.trim() }));
+  const bad = sensitive.find(s => !s.label || !s.pattern); if (bad) return void (el('r-error').textContent = 'Cada regla «pasa por mí» necesita etiqueta y patrón.');
+  for (const s of sensitive) { try { new RegExp(s.pattern); } catch { return void (el('r-error').textContent = 'Patrón no válido: ' + s.pattern); } }
+  try {
+    await api('PATCH', `/api/rooms/${room.id}/rules`, { rules, sensitive });
+    await loadRules(); drawRules(); el('modal-rules').close(); status('Reglas guardadas.');
+  } catch (e) { el('r-error').textContent = e.message; }
+};
+
 // --- avisos del navegador (complementan las notificaciones de Windows) -----
 function browserNotify(title, body) {
   if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') return;
@@ -513,10 +600,25 @@ if ('Notification' in window && Notification.permission === 'default') {
   el('enable-notif').onclick = () => Notification.requestPermission().then(() => { el('enable-notif').hidden = true; });
 }
 
+// --- consumo por sala (monitor de todas las salas, sin coste de tokens) -----
+async function drawAllUsage() {
+  if (document.hidden) return;
+  let d; try { d = await api('GET', '/api/usage'); } catch { return; }
+  const rs = (d.rooms || []).filter(r => r.running || num(r.session?.input) + num(r.session?.output) + num(r.total?.input) + num(r.total?.output) > 0);
+  el('all-usage').hidden = rs.length < 2; // con una sola sala ya está el bloque «Tokens»
+  el('all-usage-list').replaceChildren(...rs.sort((a, b) => b.running - a.running).map(r => {
+    const sess = r.session && typeof r.session === 'object' ? num(r.session.input) + num(r.session.output) : 0;
+    return h('li', { className: r.running ? 'live' : '', title: `Entrada media ${r.averageInput ? tok(r.averageInput) : '—'} por llamada` },
+      h('span', { textContent: (r.running ? '● ' : '') + r.name }),
+      h('b', { textContent: `${tok(sess)}${r.costUsd ? ' · $' + r.costUsd.toFixed(2) : ''}${r.averageInput ? ' · ⌀' + tok(r.averageInput) : ''}` }));
+  }));
+}
+setInterval(drawAllUsage, 5e3);
+
 // --- arranque --------------------------------------------------------------
 try {
   config = await api('GET', '/api/config');
-  el('mode').textContent = config.real ? 'Modo real' : 'Demo'; el('mode').classList.toggle('live', config.real);
+  el('mode').hidden = !!config.real; if (!config.real) el('mode').textContent = 'Demo'; // en modo real no se muestra nada
   el('a-engine').append(...Object.entries(config.engines).map(([v, t]) => h('option', { value: v, textContent: t })));
   el('a-effort').append(...config.efforts.map(v => h('option', { value: v, textContent: v ? 'Esfuerzo ' + v : 'Esfuerzo por defecto' })));
   globalSource = new EventSource('/api/rooms/*/events');
@@ -533,4 +635,4 @@ try {
   const last = localStorage.getItem('mesa-room');
   const pick = rooms.find(r => r.id === last) || rooms[0];
   if (pick) await openRoom(pick.id);
-} catch (e) { el('mode').textContent = e.message; }
+} catch (e) { el('mode').hidden = false; el('mode').textContent = e.message; }

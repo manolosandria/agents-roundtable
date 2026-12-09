@@ -20,7 +20,7 @@ const COMPACT_CHARS = 30000, SUMMARY_CHARS = 4000, KEEP_MESSAGES = 8;
 const MAX_LOG = 300;
 const DRAFT_MS = 120;                  // ritmo máximo de eventos de borrador en vivo
 const blankSession = () => ({ input: 0, cached: 0, output: 0, since: Date.now() });
-const blankUsage = () => ({ budget: 1_000_000, total: { input: 0, cached: 0, output: 0 }, session: blankSession(), calls: [], byAgent: {} });
+const blankUsage = () => ({ budget: null, total: { input: 0, cached: 0, output: 0 }, session: blankSession(), calls: [], byAgent: {} });
 export const LIMITS = { maxTurns: [1, 30], maxAgents: 8 };
 const PASS = /^\s*\[PASO\]\s*$/i, CONSENSUS = /\[CONSENSO\]/i;
 const APPROVAL = /\[APROBAR:\s*([^\]\n]{1,2000})\]/i;
@@ -73,6 +73,17 @@ export function sensitiveMatches(list, text) {
   const out = [];
   for (const s of list) { try { if (new RegExp(s.pattern, 'iu').test(text)) out.push(s.label); } catch {} }
   return out;
+}
+
+function rulesForAgent(r, agent) {
+  const metadata = r.ruleMetadata || [];
+  const applies = x => (!x.agentId || x.agentId === agent.id) && (!x.role || x.role === agent.role);
+  const deny = metadata.filter(x => x.decision === 'denied' && applies(x)).map(x => x.rule);
+  const allow = r.allow.filter(rule => {
+    const entries = metadata.filter(x => x.rule === rule);
+    return !deny.includes(rule) && (!entries.length || entries.some(x => x.decision === 'approved' && applies(x)));
+  });
+  return { allow, deny };
 }
 
 // Las rutas coordinan concurrencia, no amplían los permisos de la sala.
@@ -186,6 +197,13 @@ export class Store {
   }
   async updateRoom(id, input) {
     const r = this.room(id);
+    let orchestrator;
+    if ('orchestratorEngine' in input) {
+      if (!Object.hasOwn(ENGINES, input.orchestratorEngine)) throw fail(400, 'Motor de orquestador inválido.');
+      if (this.runs.has(id) || this.maintenance.has(id)) throw fail(409, 'No se puede cambiar el orquestador durante un turno.');
+      orchestrator = r.agents.find(a => a.role === 'orchestrator');
+      if (!orchestrator) throw fail(409, 'La sala no tiene orquestador.');
+    }
     // Valida juntas las carpetas antes de modificar la sala, incluso al cambiar la principal.
     let folders;
     if ('extraFolders' in input || ('workspace' in input && String(input.workspace ?? '').trim() !== r.workspace && r.extraFolders.length)) {
@@ -208,7 +226,7 @@ export class Store {
       }
     }
     if ('tokenBudget' in input) {
-      if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget < 1) throw fail(400, 'Presupuesto de tokens: entero positivo.');
+      if (input.tokenBudget !== null && (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget < 1)) throw fail(400, 'Presupuesto de tokens: entero positivo o null.');
       r.usage.budget = input.tokenBudget;
     }
     if ('name' in input) { const n = String(input.name).trim().slice(0, 60); if (!n) throw fail(400, 'Nombre vacío.'); r.name = n; }
@@ -223,6 +241,7 @@ export class Store {
     if ('allow' in input) {
       if (!Array.isArray(input.allow) || input.allow.length > 50 || !input.allow.every(x => typeof x === 'string' && RULE.test(x))) throw fail(400, 'Reglas permitidas inválidas.');
       r.allow = [...new Set(input.allow)];
+      r.ruleMetadata = [...(r.ruleMetadata || []).filter(x => x.decision === 'denied' && !r.allow.includes(x.rule)), ...r.allow.map(rule => ({ rule, decision: 'approved', agentId: null, role: null, decidedBy: 'Persona', decidedAt: Date.now() }))];
     }
     if ('sensitive' in input) {
       if (!Array.isArray(input.sensitive) || input.sensitive.length > 40) throw fail(400, 'Lista sensible inválida.');
@@ -244,7 +263,72 @@ export class Store {
       r.workspace = w;
     }
     if (folders) r.extraFolders = folders;
+    if (orchestrator && orchestrator.engine !== input.orchestratorEngine) {
+      Object.assign(orchestrator, { engine: input.orchestratorEngine, model: input.orchestratorEngine === 'codex' ? this.codex.model || '' : '', effort: input.orchestratorEngine === 'codex' ? this.codex.effort || '' : '' });
+    }
     this.changed(r); return r;
+  }
+
+  usageOverview() {
+    return { at: Date.now(), rooms: [...this.rooms.values()].map(r => {
+      const usage = r.usage, calls = usage.calls || [];
+      const count = Object.values(usage.byAgent).reduce((sum, a) => sum + a.turns, 0);
+      const last = Object.entries(usage.byAgent).map(([agentId, a]) => a.last && ({ ...a.last, agentId, agent: a.name })).filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
+      return { id: r.id, name: r.name, running: this.runs.has(r.id) || this.maintenance.has(r.id), session: usage.session, total: usage.total, budget: usage.budget, last,
+        calls: count, averageInput: count ? Math.round((usage.total.input + usage.total.cached) / count) : null,
+        recentAverageInput: calls.length ? Math.round(calls.reduce((n, c) => n + c.input + c.cached, 0) / calls.length) : null,
+        costUsd: usage.total.costUsd ?? null };
+    }) };
+  }
+
+  rules(r) {
+    // Las listas antiguas siguen siendo compatibles; los datos no registrados no se inventan.
+    const stored = r.ruleMetadata || [];
+    const rules = stored.filter(x => x.decision === 'denied' || r.allow.includes(x.rule));
+    for (const rule of r.allow) if (!rules.some(x => x.rule === rule && x.decision === 'approved')) rules.push({ rule, decision: 'approved', agentId: null, role: null, decidedBy: null, decidedAt: null });
+    return { rules, sensitive: r.sensitive, enforcement: { claude: 'cli', codex: 'instructions' } };
+  }
+
+  async updateRules(id, input) {
+    const r = this.room(id);
+    if (this.runs.has(id) || this.maintenance.has(id)) throw fail(409, 'No se pueden editar permisos durante un turno.');
+    if (!Array.isArray(input.rules) || input.rules.length > 50) throw fail(400, 'Se requieren hasta 50 reglas.');
+    const seen = new Set();
+    const rules = input.rules.map(x => {
+      if (!x || typeof x.rule !== 'string' || !RULE.test(x.rule) || !['approved', 'denied'].includes(x.decision)) throw fail(400, 'Regla o decisión inválida.');
+      const agentId = x.agentId ?? null, role = x.role ?? null;
+      if (agentId !== null && !r.agents.some(a => a.id === agentId)) throw fail(400, 'Agente de regla inválido.');
+      if (role !== null && !['member', 'orchestrator'].includes(role)) throw fail(400, 'Rol de regla inválido.');
+      if (isHardDeniedRule(x.rule) && x.decision === 'approved') throw fail(400, 'Esta regla requiere aprobación temporal.');
+      const key = JSON.stringify([x.rule, agentId, role]);
+      if (seen.has(key)) throw fail(400, 'Regla duplicada.');
+      seen.add(key);
+      const previous = (r.ruleMetadata || []).find(p => p.rule === x.rule && p.agentId === agentId && p.role === role && p.decision === x.decision);
+      return previous || { rule: x.rule, decision: x.decision, agentId, role, decidedBy: 'Persona', decidedAt: Date.now() };
+    });
+    // Validar sensible antes de sustituir las reglas, incluso si falla su regex.
+    if ('sensitive' in input) await this.updateRoom(id, { sensitive: input.sensitive });
+    r.ruleMetadata = rules;
+    r.allow = [...new Set(rules.filter(x => x.decision === 'approved').map(x => x.rule))];
+    this.changed(r);
+    return this.rules(r);
+  }
+
+  roomHistory(id, query = new URLSearchParams()) {
+    const r = this.room(id), type = query.get('type') || '', agent = query.get('agent') || '', q = (query.get('q') || '').toLocaleLowerCase();
+    const types = ['message', 'approval', 'task', 'invocation', 'call'];
+    if (type && !types.includes(type)) throw fail(400, 'Tipo de historial inválido.');
+    const integer = (key, fallback, max) => {
+      const value = query.get(key); if (value === null) return fallback;
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) > max) throw fail(400, 'Paginación inválida.');
+      return Number(value);
+    };
+    const limit = integer('limit', 100, 300), offset = integer('offset', 0, Number.MAX_SAFE_INTEGER);
+    const events = r.messages.map(m => ({ id: m.id, at: m.at, type: ['task', 'approval', 'invocation'].includes(m.kind) ? m.kind : 'message', agentId: m.agentId || null, agent: m.name || (m.role === 'human' ? 'Persona' : 'Sistema'), text: m.text, kind: m.kind || null }));
+    for (const e of r.log) events.push({ id: e.id, at: e.decidedAt || e.at, type: e.action?.type === 'invoke' ? 'invocation' : 'approval', agentId: e.agentId || null, agent: e.agentName || '', text: e.request, status: e.status, decidedBy: e.decidedBy, reason: e.reason });
+    for (const [index, c] of (r.usage.calls || []).entries()) events.push({ id: 'call-' + c.at + '-' + index, at: c.at, type: 'call', agentId: c.agent, agent: r.usage.byAgent[c.agent]?.name || c.agent, text: c.kind, usage: c });
+    const filtered = events.filter(e => (!type || type === e.type) && (!agent || e.agentId === agent || e.agent === agent) && (!q || [e.text, e.agent, e.status, e.reason, e.decidedBy].filter(Boolean).join(' ').toLocaleLowerCase().includes(q))).sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+    return { events: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset, retained: true };
   }
   deleteRoom(id) {
     if (this.maintenance.has(id)) throw fail(409, 'Se está procesando el historial.');
@@ -513,7 +597,7 @@ export class Store {
     if (needsApproval && !approved) return null;
     const input = { name: spec.nombre, engine: spec.cli, model: spec.modelo, effort: spec.esfuerzo, persona: spec.rol, role: 'member', active: true };
     const a = existing ? this.updateAgent(r.id, existing.id, input) : this.addAgent(r.id, input);
-    this.push(r, { role: 'system', text: 'Invocado ' + a.name + ' (' + ENGINES[a.engine] + ', ' + a.model + ', ' + a.effort + ')' });
+    this.push(r, { role: 'system', kind: 'invocation', agentId: a.id, name: a.name, text: 'Invocado ' + a.name + ' (' + ENGINES[a.engine] + ', ' + a.model + ', ' + a.effort + ')' });
     return a;
   }
   agentCommands(r, run, agent, text) {
@@ -611,6 +695,14 @@ export class Store {
     entry.status = approve ? 'approved' : 'denied'; entry.decidedBy = by; entry.decidedAt = Date.now(); if (reason) entry.reason = reason;
     entry.grantedRules = [];
     entry.turnRules = [];
+    r.ruleMetadata ||= [];
+    for (const rule of leadingRules(entry.request)) {
+      // Los permisos temporales permanecen únicamente en la bitácora de aprobación.
+      if (isHardDeniedRule(rule)) continue;
+      if (r.allow.includes(rule) && !r.ruleMetadata.some(x => x.rule === rule)) r.ruleMetadata.push({ rule, decision: 'approved', agentId: null, role: null, decidedBy: null, decidedAt: null });
+      r.ruleMetadata = r.ruleMetadata.filter(x => !(x.rule === rule && x.agentId === entry.agentId));
+      r.ruleMetadata.push({ rule, decision: approve ? 'approved' : 'denied', agentId: entry.agentId || null, role: null, decidedBy: by, decidedAt: entry.decidedAt });
+    }
     if (approve && by === 'Persona' && /^salir a internet[.!]?$/i.test(entry.request.trim())) r.network = true;
     if (approve) for (const rule of leadingRules(entry.request)) {
       if (isHardDeniedRule(rule)) {
@@ -717,7 +809,9 @@ export class Store {
     // Se consume antes de invocar: un fallo o cancelación tampoco deja permisos vivos.
     // Un encargo no usa ni consume permisos temporales: quedan para el siguiente turno normal.
     const grants = task ? [] : r.log.filter(entry => entry.agentId === agent.id && entry.status === 'approved' && entry.turnRules?.length && !entry.rulesConsumedAt);
-    const allow = [...new Set([...r.allow, ...grants.flatMap(entry => entry.turnRules)])]
+    const scoped = rulesForAgent(r, agent), deny = scoped.deny;
+    const allow = [...new Set([...scoped.allow, ...grants.flatMap(entry => entry.turnRules)])]
+      .filter(rule => !deny.includes(rule))
       .filter(rule => !task || !/^Bash(?:\(|$)/.test(rule));
     for (const entry of grants) entry.rulesConsumedAt = Date.now();
     if (grants.length) this.changed(r);
@@ -744,7 +838,7 @@ export class Store {
       }
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, extraFolders: r.extraFolders, tools: r.tools, allow, network: r.network, ...(task ? {} : this.cliAttachments(r)), profile: this.profileDirs(r), signal, task, timeoutMs: heavy ? 600000 : 150000, onProgress });
+      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, extraFolders: r.extraFolders, tools: r.tools, allow, deny, network: r.network, ...(task ? {} : this.cliAttachments(r)), profile: this.profileDirs(r), signal, task, timeoutMs: heavy ? 600000 : 150000, onProgress });
     } finally {
       clearTimeout(timer);
       if (run?.draft === draft) run.draft = null;
@@ -837,7 +931,8 @@ export function history(r, upload = () => null) {
   }
   return (r.summary?.text ? 'Resumen de lo anterior:\n' + r.summary.text + '\n\n' : '') + hist.join('\n');
 }
-function envText(r) {
+function envText(r, agent) {
+  const scoped = agent ? rulesForAgent(r, agent) : { allow: r.allow, deny: [] };
   const tools = r.workspace ? r.tools : 'none';
   const where = 'Carpeta del proyecto: ' + r.workspace + '. ' + (r.extraFolders?.length
     ? 'Carpetas adicionales autorizadas por la Persona (' + (tools === 'read' ? 'solo lectura' : 'lectura y escritura') + '): ' + JSON.stringify(r.extraFolders) + '. Puedes trabajar en ellas con las mismas herramientas; estas rutas también forman parte del proyecto. ' : '')
@@ -846,7 +941,7 @@ function envText(r) {
   return tools === 'none'
     ? 'No tienes herramientas ni acceso a archivos en esta sala: solo conversación.' + (r.workspace ? ' Tu directorio de trabajo es ' + r.workspace + ', pero las herramientas están desactivadas.' : ' Tu directorio de trabajo es una carpeta temporal vacía que cambia en cada turno.')
     : tools === 'read' ? where + 'Es tu directorio de trabajo y puedes LEER archivos (solo lectura).'
-    : where + 'Es tu directorio de trabajo: puedes leer, editar y crear archivos dentro de ella y correr comandos locales. Codex corre en un sandbox ' + (r.network === true ? 'con red habilitada' : 'sin red') + '; Claude solo tiene comandos de una lista segura más los aprobados.' + (r.allow.length ? ' Reglas ya aprobadas: ' + r.allow.join(', ') + '.' : '');
+    : where + 'Es tu directorio de trabajo: puedes leer, editar y crear archivos dentro de ella y correr comandos locales. Codex corre en un sandbox ' + (r.network === true ? 'con red habilitada' : 'sin red') + '; Claude solo tiene comandos de una lista segura más los aprobados.' + (scoped.allow.length ? ' Reglas ya aprobadas: ' + scoped.allow.join(', ') + '.' : '') + (scoped.deny.length ? ' Reglas rechazadas para ti; no ejecutes estas acciones: ' + scoped.deny.join(', ') + '.' : '');
 }
 export function usageReport(r) {
   const entries = Object.values(r.usage?.byAgent || {});
@@ -874,7 +969,7 @@ function promptPrefix(r, agent) {
     isOrch ? 'Puedes crear agentes con una directiva por línea, sin comillas externas ni bloques de código: [INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]. Retira con [RETIRAR nombre=Front]. Catálogo: ' + JSON.stringify(CATALOG) + '. Opus, esfuerzo high y más de 3 miembros activos requieren aprobación de la Persona. Los nuevos agentes reciben su rol como tarea.' : '',
     isOrch ? 'Reparte encargos sin historial con una directiva por línea: [ENCARGAR nombre=Codex archivos="engines.mjs,test/" tarea="Revisa permisos y pruebas"]. Solo tú puedes usarlos, nunca contigo mismo. Hasta 3 en paralelo si sus rutas no se solapan; dos encargos Claude comparten perfil y se ejecutan en serie. Sin archivos se ejecutan en serie. Cada encargo consume un turno y después vuelves tú. Incluye toda la información necesaria en la tarea. Los valores entre comillas dobles no admiten comillas dobles internas; usa comillas simples dentro de tarea.' : '',
     'Participantes activos:\n- Persona (humano, decide lo importante)\n' + active.map(desc).join('\n'),
-    'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p) en cada turno, pasándole este historial; no hay memoria fuera de él. ' + envText(r),
+    'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p) en cada turno, pasándole este historial; no hay memoria fuera de él. ' + envText(r, agent),
     'Reglas:\n' + [
       'Responde en español, breve y al grano. Aporta algo nuevo: una objeción, un dato, un riesgo o una propuesta concreta. No repitas lo ya dicho ni des la razón por cortesía.',
       'Para dirigirte a alguien usa @Nombre; esa persona o agente hablará después.' + (orch && !isOrch ? ' Las dudas menores pregúntaselas a @' + orch.name + ', no a la persona.' : ''),
@@ -909,7 +1004,7 @@ export function taskPrompt(r, agent, task) {
 export function approvalPrompt(r, orch, requester, request, upload) {
   return [
     'Eres ' + orch.name + ', el orquestador de la mesa "' + r.name + '".',
-    'Entorno: ' + envText(r),
+    'Entorno: ' + envText(r, orch),
     'La persona te delegó solo lo gris: acciones de bajo riesgo, reversibles, dentro de la carpeta del proyecto y alineadas con lo que pidió. Ya se descartó que coincida con la lista sensible (' + r.sensitive.map(s => s.label).join('; ') + '), pero si ves que en el fondo cae en ella, o tienes cualquier duda, ESCALA.',
     'Responde con una sola línea que empiece con APROBADO, RECHAZADO o ESCALAR, seguida de la razón en pocas palabras.',
     'Historial reciente (hasta 12000 caracteres; puede omitir mensajes anteriores):\n\n' + history(r, upload).slice(-12000),

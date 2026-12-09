@@ -400,6 +400,130 @@ async function serve(t, options = {}) {
   return { origin, call, store: app.store };
 }
 
+test('selector de orquestador conserva identidad y rol, reinicia modelo y bloquea cambios durante turnos', async () => {
+  const store = new Store(null, { codex: { model: 'gpt-6.1-sol', effort: 'medium' } }), r = store.createRoom({});
+  const orch = r.agents.find(a => a.role === 'orchestrator'), id = orch.id;
+  await store.updateRoom(r.id, { orchestratorEngine: 'codex' });
+  assert.equal(orch.id, id);
+  assert.equal(orch.role, 'orchestrator');
+  assert.equal(orch.engine, 'codex');
+  assert.equal(orch.model, 'gpt-6.1-sol');
+  assert.equal(r.agents.filter(a => a.role === 'orchestrator').length, 1);
+  store.runs.set(r.id, {});
+  await assert.rejects(store.updateRoom(r.id, { orchestratorEngine: 'claude' }), { status: 409 });
+  store.runs.clear();
+  await store.updateRoom(r.id, { orchestratorEngine: 'claude' });
+  assert.equal(orch.model, '');
+  await assert.rejects(store.updateRoom(r.id, { orchestratorEngine: 'otro' }), { status: 400 });
+});
+
+test('API de consumo monitorea salas sin exponer sus mensajes ni generar llamadas', async t => {
+  const { store, call } = await serve(t);
+  const r = store.createRoom({ name: 'General' }), other = store.createRoom({ name: 'Trabajo' });
+  store.push(other, { role: 'human', text: 'texto privado que no viaja en métricas' });
+  store.recordUsage(r, r.agents[0], { input: 10, cached: 20, output: 5, costUsd: 0.01 });
+  store.recordUsage(r, r.agents[0], { input: 30, cached: 40, output: 2 });
+  store.runs.set(other.id, {});
+  const response = await call('GET', '/api/usage'), data = await response.json();
+  assert.equal(response.status, 200);
+  const main = data.rooms.find(x => x.id === r.id), work = data.rooms.find(x => x.id === other.id);
+  assert.equal(main.averageInput, 50);
+  assert.equal(main.recentAverageInput, 50);
+  assert.equal(main.calls, 2);
+  assert.equal(main.last.input, 30);
+  assert.equal(main.session.output, 7);
+  assert.equal(main.costUsd, 0.01);
+  assert.equal(work.running, true);
+  assert.equal(work.averageInput, null);
+  assert.equal(work.costUsd, null);
+  assert.equal(work.last, null);
+  assert.ok(!JSON.stringify(data).includes('texto privado'));
+  store.runs.clear();
+});
+
+test('API de reglas valida antes de guardar, conserva auditoría y aplica ámbito y rechazos a Claude', async t => {
+  const { store, call } = await serve(t, { real: false });
+  store.real = true;
+  store.defaultWorkspace = process.cwd();
+  const r = store.createRoom({}), agent = r.agents[2], orch = r.agents[0];
+  const path = `/api/rooms/${r.id}/rules`;
+  const rules = [
+    { rule: 'Bash(npm run build:*)', decision: 'approved', agentId: agent.id },
+    { rule: 'Bash(git commit:*)', decision: 'denied', role: 'member' },
+  ];
+  const response = await call('PATCH', path, { rules });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.rules[0].decidedBy, 'Persona');
+  assert.equal(typeof data.rules[0].decidedAt, 'number');
+  assert.deepEqual((await (await call('GET', path)).json()).rules, data.rules);
+  const before = structuredClone(store.view(r));
+  for (const invalid of [[...rules, { rule: 'Bash(git push:*)', decision: 'approved' }], [{ ...rules[0], role: 'admin' }], [{ ...rules[0], agentId: 'missing' }], [rules[0], rules[0]]]) {
+    assert.equal((await call('PATCH', path, { rules: invalid })).status, 400);
+    assert.deepEqual(store.view(r), before);
+  }
+  const calls = [];
+  store.callCLI = async (a, options) => { calls.push(options); return '[PASO]'; };
+  await store.reply(r, agent, 'turno', new AbortController().signal);
+  await store.reply(r, orch, 'turno', new AbortController().signal);
+  assert.ok(calls[0].allow.includes(rules[0].rule));
+  assert.ok(!calls[1].allow.includes(rules[0].rule));
+  assert.deepEqual(calls[0].deny, [rules[1].rule]);
+  assert.deepEqual(calls[1].deny, []);
+  assert.ok(buildPrompt(store.effective(r), agent).includes('Reglas rechazadas para ti'));
+  assert.ok(!buildPrompt(store.effective(r), orch).split('\n').find(line => line.startsWith('Entorno:')).includes(rules[0].rule));
+  const args = claudeArgs({ ...calls[0] }, 'm.json');
+  assert.ok(args.slice(args.indexOf('--disallowedTools')).includes(rules[1].rule));
+  store.runs.set(r.id, {});
+  assert.equal((await call('PATCH', path, { rules: [] })).status, 409);
+  store.runs.clear();
+});
+
+test('reglas con auditoría y presupuesto opcional sobreviven a recargar; reglas antiguas no inventan autor', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-rule-metadata-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'rooms.json'), store = new Store(file), r = store.createRoom({});
+  r.allow = ['Bash(npm test:*)'];
+  assert.equal(store.rules(r).rules[0].decidedBy, null);
+  await store.updateRules(r.id, { rules: [
+    { rule: 'Bash(npm test:*)', decision: 'approved', role: 'orchestrator' },
+    { rule: 'Bash(git commit:*)', decision: 'denied', role: 'member' },
+  ] });
+  await store.updateRoom(r.id, { tokenBudget: null });
+  const old = store.createRoom({ name: 'Existente' });
+  old.usage.budget = 1000000;
+  store.touch(old);
+  await store.flush();
+  const loaded = new Store(file); await loaded.load();
+  assert.deepEqual(loaded.rules(loaded.room(r.id)), store.rules(r));
+  assert.equal(loaded.room(r.id).usage.budget, null);
+  assert.equal(loaded.room(old.id).usage.budget, 1000000);
+});
+
+test('API historial filtra mensajes, encargos, invocaciones, aprobaciones y llamadas; pagina sin modificar sala', async t => {
+  const { store, call } = await serve(t), r = store.createRoom({}), a = r.agents[0];
+  store.push(r, { role: 'human', text: 'Hola' });
+  store.push(r, { role: 'agent', kind: 'task', name: a.name, agentId: a.id, text: 'Revisar interfaz' });
+  store.push(r, { role: 'system', kind: 'invocation', name: a.name, agentId: a.id, text: 'Invocado' });
+  store.addLog(r, { agentId: a.id, agentName: a.name, request: 'Compilar interfaz', status: 'denied', decidedBy: 'Persona' });
+  store.recordUsage(r, a, { input: 1, output: 2 });
+  const before = structuredClone(store.view(r)), path = `/api/rooms/${r.id}/history`;
+  let data = await (await call('GET', path + '?agent=' + a.id + '&q=INTERFAZ')).json();
+  assert.equal(data.total, 2);
+  assert.deepEqual(data.events.map(x => x.type).sort(), ['approval', 'task']);
+  for (const type of ['message', 'approval', 'task', 'invocation', 'call']) {
+    data = await (await call('GET', path + '?type=' + type)).json();
+    assert.equal(data.total, 1);
+    assert.equal(data.events[0].type, type);
+  }
+  data = await (await call('GET', path + '?limit=2&offset=2')).json();
+  assert.equal(data.total, 5);
+  assert.equal(data.events.length, 2);
+  for (const query of ['?type=invalid', '?limit=301', '?offset=-1', '?limit=NaN']) assert.equal((await call('GET', path + query)).status, 400);
+  assert.equal((await call('GET', '/api/rooms/missing/history')).status, 404);
+  assert.deepEqual(store.view(r), before);
+});
+
 test('carpetas adicionales: valida rutas, evita duplicados y persiste los cambios', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-folders-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
