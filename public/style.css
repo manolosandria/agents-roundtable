@@ -196,3 +196,43 @@ dialog.confirm{width:min(380px,92vw)}.mc-text{margin:0;color:var(--muted);white-
 @media(max-width:1000px){body::before,body::after{display:none}.rooms,.side,main{border-radius:16px}}
 @media(prefers-reduced-motion:reduce){body::before,body::after,dialog.modal[open]{animation:none}button{transition:none}}
 @media(prefers-reduced-transparency:reduce){.rooms,.side,main,dialog.modal,.info-text,#panel-approvals{-webkit-backdrop-filter:none;backdrop-filter:none;background:#f4fbfe}}
+/* ===== Fase 2b: paneles contraíbles, prioridad al chat, simetría de botones ===== */
+.fold-body[hidden]{display:none!important}
+.fold-btn{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 8px 0 4px;border:0;border-radius:10px;background:transparent;box-shadow:none;color:inherit;font:inherit;font-weight:inherit;text-align:left;text-shadow:none}
+.fold-btn:hover:not(:disabled){background:rgba(255,255,255,.6);filter:none;box-shadow:none}
+.fold-btn:disabled{opacity:1;cursor:default}.fold-btn:disabled .chev{display:none}
+.chev{flex:none;width:7px;height:7px;margin:0 3px;border-right:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:translateX(-2px) rotate(-45deg);transition:transform .18s ease}
+.fold-btn[aria-expanded=true] .chev{transform:translateY(-2px) rotate(45deg)}
+.fold-head{margin-bottom:6px}.folded>.fold-head{margin-bottom:0}
+.block.folded{padding-bottom:6px}
+#approvals{max-height:40dvh;overflow:auto}
+.side{gap:8px}
+/* el chat se queda con todo el espacio libre y hace scroll por su cuenta */
+.timeline{flex:1 1 0;min-height:120px}
+.agents,#composer{flex:none}
+/* botones de icono: todos iguales y con el símbolo centrado */
+.icon-btn{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;min-height:0;padding:0;line-height:1;border-radius:50%}
+.icon-btn svg{display:block;width:18px;height:18px}
+.icon-btn.small{width:24px;height:24px;font-size:.9rem}.icon-btn.small svg{width:13px;height:13px}
+.info-btn{position:relative;display:inline-block;width:20px;height:20px;font-size:0;line-height:0}
+.info-btn::before,.info-btn::after{content:"";position:absolute;left:50%;background:currentColor}
+.info-btn::before{top:4px;width:3px;height:3px;margin-left:-1.5px;border-radius:50%}
+.info-btn::after{top:8px;width:2px;height:6px;margin-left:-1px;border-radius:1px}
+/* botones de texto: misma altura y mismo relleno */
+button:not(.icon-btn):not(.info-btn):not(.mini):not(.state):not(.fold-btn):not(.room-item):not([role=tab]){display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 .95rem;line-height:1.1;white-space:nowrap}
+.mini{display:inline-flex;align-items:center;justify-content:center;min-height:22px;line-height:1}
+select,input:not([type=checkbox]):not([type=file]):not([type=radio]){min-height:32px}
+select{padding:0 .7rem}
+.row{gap:8px}.controls{align-items:center}
+.row.equal{flex-wrap:nowrap}.row.equal button{flex:1 1 0;min-width:0;padding:0 .4rem;font-size:.88rem}
+#room-settings>.primary{width:100%}
+@media(prefers-reduced-motion:reduce){.chev{transition:none}}
+@media(max-width:1000px){
+.timeline{min-height:0}
+.side{gap:4px;padding:6px 8px}
+.block{padding-bottom:4px}.block.folded{padding-bottom:2px}
+#panel-approvals{padding:2px 6px 4px}
+#approvals{max-height:28dvh}
+.rooms.open .fold-body[hidden]{display:block!important}
+.rooms .fold-head{margin-bottom:6px}
+}

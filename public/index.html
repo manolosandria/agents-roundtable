@@ -6,8 +6,8 @@
   <aside class="rooms">
     <div class="rooms-bar"><b id="rooms-current">Salas</b><button type="button" id="rooms-toggle" aria-expanded="false" aria-controls="room-list">Salas ▾</button></div>
     <p class="eyebrow">MESA DE AGENTES <span id="mode" class="badge" hidden></span></p>
-    <div class="section-head"><span class="eyebrow">SALAS</span><button type="button" id="new-room-btn" class="icon-btn" title="Nueva sala" aria-label="Nueva sala">+</button></div>
-    <nav id="room-list"></nav>
+    <div class="section-head fold-head" data-fold-head="rooms"><button type="button" class="fold-btn" aria-controls="room-list"><span class="chev" aria-hidden="true"></span><span class="eyebrow">SALAS</span></button><button type="button" id="new-room-btn" class="icon-btn" title="Nueva sala" aria-label="Nueva sala"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+    <nav id="room-list" class="fold-body"></nav>
     <section id="usage" class="usage" aria-label="Consumo de tokens de la sala" hidden>
       <div class="section-head"><span class="eyebrow">TOKENS</span><span class="info"><button type="button" class="info-btn" aria-label="Qué significan estas cifras" aria-expanded="false">i</button><span class="info-text" role="note">Sesión: lo gastado desde el último reinicio del historial. Coste: a precio de API, como referencia (con suscripción no es una factura). Entrada/llamada: media de contexto enviado por llamada; si se mantiene estable, la sala está sana. La caché se cuenta aparte porque cuesta mucho menos.</span></span></div>
       <div class="stats">
@@ -38,7 +38,7 @@
       <button type="button" id="history-btn" class="icon-btn" title="Historial" aria-label="Historial">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       </button>
-      <button type="button" id="agent-btn" class="icon-btn" title="Añadir agente" aria-label="Añadir agente">+</button>
+      <button type="button" id="agent-btn" class="icon-btn" title="Añadir agente" aria-label="Añadir agente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     </header>
     <div id="agents" class="agents"></div>
 
@@ -53,7 +53,7 @@
           <option value="once">Una vuelta (cada uno una vez)</option>
           <option value="note">Solo anotar</option>
         </select>
-        <button type="button" id="attach-btn" title="Adjuntar archivos o imágenes (también puedes pegar o arrastrar)" aria-label="Adjuntar">📎</button><input type="file" id="attach-input" multiple hidden>
+        <button type="button" id="attach-btn" class="icon-btn" title="Adjuntar archivos o imágenes (también puedes pegar o arrastrar)" aria-label="Adjuntar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button><input type="file" id="attach-input" multiple hidden>
         <button id="send" type="submit">Enviar</button>
         <button type="button" id="stop" hidden>Detener</button>
         <span class="spacer"></span>
@@ -64,20 +64,20 @@
 
   <aside id="side" class="side" hidden>
     <section class="block" id="panel-approvals" aria-labelledby="approvals-title">
-      <div class="section-head"><h2 id="approvals-title">Aprobaciones <span id="pending-count" class="pill" hidden></span></h2><span class="info"><button type="button" class="info-btn" aria-label="Qué son las aprobaciones" aria-expanded="false">i</button><span class="info-text" role="note">Lo que un agente quiere hacer y requiere tu permiso. Tu decisión vale para su siguiente turno. Las decisiones pasadas están en Historial.</span></span></div>
-      <div id="approvals"></div>
+      <div class="section-head fold-head" data-fold-head="approvals"><h2 id="approvals-title"><button type="button" class="fold-btn" aria-controls="approvals"><span class="chev" aria-hidden="true"></span>Aprobaciones <span id="pending-count" class="pill" hidden></span></button></h2><span class="info"><button type="button" class="info-btn" aria-label="Qué son las aprobaciones" aria-expanded="false">i</button><span class="info-text" role="note">Lo que un agente quiere hacer y requiere tu permiso. Tu decisión vale para su siguiente turno. Las decisiones pasadas están en Historial.</span></span></div>
+      <div id="approvals" class="fold-body"></div>
     </section>
 
     <section class="block" id="panel-room" aria-labelledby="room-title">
-      <div class="section-head"><h2 id="room-title">Sala</h2>
+      <div class="section-head fold-head" data-fold-head="room"><h2 id="room-title"><button type="button" class="fold-btn" aria-controls="room-settings"><span class="chev" aria-hidden="true"></span>Sala</button></h2>
         <button type="button" id="rules-btn" class="chip-btn" title="Reglas de permisos">Reglas</button></div>
-      <form id="room-settings" class="stack">
+      <form id="room-settings" class="stack fold-body">
         <div class="field"><div class="lbl"><label for="s-workspace">Carpeta del proyecto</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Donde trabajan los agentes: ahí leen y editan. Vacía = la propia app. Para otro proyecto, crea otra sala con su ruta.</span></span></div>
           <input id="s-workspace" placeholder="vacío = raíz de la app"></div>
 
         <div class="field" id="extra-box"><div class="lbl"><span>Carpetas adicionales</span><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Máximo 5. Los agentes leen y editan también aquí, con el mismo nivel de herramientas. Se guardan al añadir o quitar; no se pueden cambiar con la sala en marcha.</span></span></div>
           <ul id="extra-list" class="extra-list"></ul>
-          <div class="row nowrap"><input id="s-extra" placeholder="C:\otra\carpeta" aria-label="Nueva carpeta adicional"><button type="button" id="add-extra" class="icon-btn small" title="Añadir carpeta" aria-label="Añadir carpeta">+</button></div>
+          <div class="row nowrap"><input id="s-extra" placeholder="C:\otra\carpeta" aria-label="Nueva carpeta adicional"><button type="button" id="add-extra" class="icon-btn small" title="Añadir carpeta" aria-label="Añadir carpeta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
           <p id="extra-error" class="caption warn" role="alert"></p>
           <p id="extra-ok" class="caption" role="status"></p>
         </div>
@@ -105,13 +105,15 @@
     </section>
 
     <section class="block" id="panel-history" aria-labelledby="hist-title">
-      <div class="section-head"><h2 id="hist-title">Historial del chat</h2><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" id="history-info" role="note"></span></span></div>
-      <div class="row">
+      <div class="section-head fold-head" data-fold-head="hist"><h2 id="hist-title"><button type="button" class="fold-btn" aria-controls="hist-body"><span class="chev" aria-hidden="true"></span>Historial del chat</button></h2><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" id="history-info" role="note"></span></span></div>
+      <div id="hist-body" class="fold-body">
+      <div class="row equal">
         <button type="button" id="compact-history">Comprimir</button>
         <button type="button" id="reset-history" class="danger">Reiniciar</button>
         <button type="button" id="delete-room" class="danger">Borrar sala</button>
       </div>
       <label class="check small"><input type="checkbox" id="keep-summary" checked> Conservar resumen al reiniciar</label>
+      </div>
     </section>
   </aside>
 </div>
@@ -147,7 +149,7 @@
 
 <dialog id="modal-history" class="modal wide" aria-labelledby="mh-title">
   <div class="stack">
-    <div class="section-head"><h2 id="mh-title">Historial</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar">✕</button></div>
+    <div class="section-head"><h2 id="mh-title">Historial</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="row nowrap">
       <input id="h-search" type="search" placeholder="Buscar texto…" aria-label="Buscar en el historial">
       <select id="h-type" aria-label="Filtrar por tipo">
@@ -162,7 +164,7 @@
 
 <dialog id="modal-rules" class="modal wide" aria-labelledby="mu-title">
   <div class="stack">
-    <div class="section-head"><h2 id="mu-title">Reglas de permisos</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar">✕</button></div>
+    <div class="section-head"><h2 id="mu-title">Reglas de permisos</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="row">
       <div class="seg" role="group" aria-label="Modo de edición"><button type="button" id="r-mode-table" aria-pressed="true">Tabla</button><button type="button" id="r-mode-text" aria-pressed="false">Texto</button></div>
       <span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Aprobadas: comandos que Claude puede ejecutar sin preguntar. Pasan por ti: acciones que siempre te consultan (etiqueta + patrón regex). Si el servidor no guarda quién decidió o cuándo, aparece «—».</span></span>

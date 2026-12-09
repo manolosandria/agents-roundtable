@@ -1,6 +1,7 @@
 const el = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(k => k != null)); return n; };
 const ENG = { codex: 'Codex', claude: 'Claude' };
+const X_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'; // constante fija, sin datos del usuario
 let config = null, rooms = [], room = null, source = null, globalSource = null;
 
 async function api(method, path, body, signal) {
@@ -9,7 +10,7 @@ async function api(method, path, body, signal) {
   if (!res.ok) throw Error(out.error || 'Error ' + res.status);
   return out;
 }
-let lastRoomId = null;
+let lastRoomId = null, lastPending = 0;
 // Iconos (i): el clic fija/cierra el texto; el hover lo muestra por CSS.
 document.addEventListener('click', e => {
   const b = e.target.closest?.('.info-btn');
@@ -37,6 +38,28 @@ el('rooms-toggle').onclick = () => {
   const open = el('room-list').parentElement.classList.toggle('open');
   el('rooms-toggle').setAttribute('aria-expanded', open); el('rooms-toggle').textContent = open ? 'Salas ▴' : 'Salas ▾';
 };
+// --- paneles contraíbles: el estado se guarda aparte para ventana ancha y estrecha (en estrecha empiezan contraídos)
+const narrowMq = matchMedia('(max-width: 1000px)');
+const foldKey = () => narrowMq.matches ? 'mesa-fold-narrow' : 'mesa-fold';
+const foldState = () => { try { return JSON.parse(localStorage.getItem(foldKey())) || {}; } catch { return {}; } };
+function setFold(name, open, save = false) {
+  const head = document.querySelector(`[data-fold-head="${name}"]`); if (!head) return;
+  const btn = head.querySelector('.fold-btn'), body = document.getElementById(btn.getAttribute('aria-controls'));
+  btn.setAttribute('aria-expanded', open); body.hidden = !open; head.parentElement.classList.toggle('folded', !open);
+  if (save) { const st = foldState(); st[name] = open; try { localStorage.setItem(foldKey(), JSON.stringify(st)); } catch { /* sin almacenamiento: solo en memoria */ } }
+}
+function applyFolds() {
+  const st = foldState();
+  for (const head of document.querySelectorAll('[data-fold-head]')) {
+    const n = head.dataset.foldHead, btn = head.querySelector('.fold-btn');
+    setFold(n, n in st ? st[n] : !narrowMq.matches);
+    if (n === 'rooms') btn.disabled = narrowMq.matches; // en estrecha las salas las abre la barra «Salas ▾»
+  }
+  if (lastPending) setFold('approvals', true); // con algo pendiente, Aprobaciones nunca queda oculta
+}
+for (const btn of document.querySelectorAll('.fold-btn')) btn.onclick = () => setFold(btn.closest('[data-fold-head]').dataset.foldHead, btn.getAttribute('aria-expanded') !== 'true', true);
+narrowMq.addEventListener('change', applyFolds);
+applyFolds();
 const status = msg => { el('status').textContent = msg || ''; };
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { status(e.message); } };
 const time = t => new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
@@ -278,7 +301,9 @@ function drawDraft(d) {
 function drawApprovals() {
   const pending = room.log.filter(l => l.status === 'pending');
   el('pending-count').hidden = !pending.length; el('pending-count').textContent = pending.length;
-  lastRoomId = room.id;
+  const before = lastRoomId === room.id ? lastPending : 0;
+  lastRoomId = room.id; lastPending = pending.length;
+  if (pending.length > before) setFold('approvals', true); // llega una petición: se despliega sola (sin guardar)
   const box = el('approvals'); box.replaceChildren();
   if (!pending.length) box.append(h('p', { className: 'caption none', textContent: 'Nada pendiente.' }));
   for (const p of pending) {
@@ -570,7 +595,7 @@ function drawRules() {
   rulesDraft.rules.forEach((r, i) => {
     const inp = h('input', { value: r.rule, ariaLabel: 'Regla', placeholder: 'Bash(npm run build:*)' });
     inp.oninput = () => { r.rule = inp.value; };
-    const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', textContent: '✕' });
+    const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', innerHTML: X_SVG });
     del.onclick = () => { rulesDraft.rules.splice(i, 1); drawRules(); };
     const st = h('button', { type: 'button', className: 'state ' + (r.decision === 'denied' ? 'no' : 'ok'), title: 'Clic para alternar', textContent: r.decision === 'denied' ? 'Rechazada' : 'Aprobada' });
     st.onclick = () => { r.decision = r.decision === 'denied' ? 'approved' : 'denied'; drawRules(); };
@@ -584,7 +609,7 @@ function drawRules() {
   rulesDraft.sensitive.forEach((s, i) => {
     const label = h('input', { value: s.label, ariaLabel: 'Etiqueta', placeholder: 'Etiqueta' }), pat = h('input', { value: s.pattern, ariaLabel: 'Patrón regex', placeholder: 'patrón regex', className: 'mono' });
     label.oninput = () => { s.label = label.value; }; pat.oninput = () => { s.pattern = pat.value; };
-    const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', textContent: '✕' });
+    const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', innerHTML: X_SVG });
     del.onclick = () => { rulesDraft.sensitive.splice(i, 1); drawRules(); };
     rows.push(h('tr', {}, cell(h('div', { className: 'two' }, label, pat)), cell(h('span', { className: 'state ask', textContent: 'Pasa por mí' })), cell('Todos los agentes'), cell('Tabla'), cell('Persona'), cell(del)));
   });
