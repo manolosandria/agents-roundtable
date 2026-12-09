@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { runInNewContext } from 'node:vm';
 import { parseReply, usageFrom, normalizeUsage } from '../engines.mjs';
 import { Store, buildPrompt, approvalPrompt, usageReport } from '../orchestrator.mjs';
 
@@ -58,7 +59,7 @@ test('medición se publica en SSE, estado inicial, totales y desglose; fallos ta
   assert.equal(r.usage.byAgent[a.id].turns, 2);
 });
 
-test('alertas comparan contra mediana previa y detectan entrada mayor a 150000', () => {
+test('alertas comparan contra mediana previa y detectan entrada más salida mayor a 150000 sin caché', () => {
   const store = new Store(null), r = store.createRoom({});
   const a = r.agents[1], orch = r.agents[0];
   for (const input of [100, 100, 100]) store.recordUsage(r, a, { input, cached: 0, output: 0 });
@@ -70,9 +71,61 @@ test('alertas comparan contra mediana previa y detectan entrada mayor a 150000',
   assert.ok(!buildPrompt(r, a).includes('Tokens (entrada'));
   assert.match(approvalPrompt(r, orch, a, 'compilar'), /⚠Codex/);
   store.recordUsage(r, a, { input: 1, cached: 150000, output: 0 });
-  assert.equal(r.usage.byAgent[a.id].last.warning, true);
+  assert.equal(r.usage.byAgent[a.id].last.warning, false);
+  store.recordUsage(r, orch, { input: 100000, cached: 900000, output: 50000 });
+  assert.equal(r.usage.byAgent[orch.id].last.warning, false);
+  store.recordUsage(r, orch, { input: 100000, cached: 0, output: 50001 });
+  assert.equal(r.usage.byAgent[orch.id].last.warning, true);
+  assert.deepEqual(r.usage.byAgent[orch.id].samples, [150000, 150001]);
   for (let i = 0; i < 50; i++) store.recordUsage(r, a, { input: 1, cached: 0, output: 0 });
   assert.equal(r.usage.byAgent[a.id].samples.length, 31);
+});
+
+test('mediana excluye caché y descarta muestras del criterio antiguo', () => {
+  const store = new Store(null), r = store.createRoom({}), a = r.agents[1];
+  store.recordUsage(r, a, { input: 50, cached: 200000, output: 50 });
+  assert.equal(r.usage.byAgent[a.id].last.warning, false);
+  store.recordUsage(r, a, { input: 100, cached: 0, output: 201 });
+  assert.equal(r.usage.byAgent[a.id].last.warning, true);
+  assert.deepEqual(r.usage.byAgent[a.id].samples, [100, 301]);
+  delete r.usage.byAgent[a.id].sampleMetric;
+  r.usage.byAgent[a.id].samples = [1, 200000];
+  store.recordUsage(r, a, { input: 1000, cached: 900000, output: 500 });
+  assert.equal(r.usage.byAgent[a.id].last.warning, false);
+  assert.deepEqual(r.usage.byAgent[a.id].samples, [1500]);
+});
+
+test('interfaz calcula presupuesto con sesión sin caché y vuelve a cero tras reset', async () => {
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const draw = app.match(/^function drawUsage\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(draw);
+  const nodes = new Map();
+  const el = id => {
+    if (!nodes.has(id)) nodes.set(id, { style: {}, classList: { toggle() {} }, matches: () => false, replaceChildren() {}, append() {} });
+    return nodes.get(id);
+  };
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-budget-ui-'));
+  const store = new Store(null, { archiveDir: dir }), r = store.createRoom({});
+  await store.updateRoom(r.id, { tokenBudget: 1000 });
+  store.recordUsage(r, r.agents[1], { input: 9000, output: 1000 });
+  await store.reset(r.id);
+  store.recordUsage(r, r.agents[1], { input: 200, cached: 900000, output: 50 });
+  const context = { room: r, el, num: n => Number(n) || 0, tok: String, h() {}, drawStats() {}, drawCycle() {}, drawUsageTip() {} };
+  runInNewContext(draw + '\ndrawUsage();', context);
+  assert.equal(el('usage-pct').textContent, '25 %');
+  assert.equal(el('usage-arc').style.width, '25.0%');
+  assert.equal(el('usage-sum').textContent, 'sesión 250 de 1000 · sala 10250');
+  await store.reset(r.id);
+  runInNewContext('drawUsage();', context);
+  assert.equal(el('usage-pct').textContent, '0 %');
+  assert.equal(el('usage-sum').textContent, 'sesión 0 de 1000 · sala 10250');
+  delete r.usage.session;
+  runInNewContext('drawUsage();', context);
+  assert.equal(el('usage-pct').textContent, '0 %');
+  r.usage.budget = null;
+  runInNewContext('drawUsage();', context);
+  assert.equal(el('u-budget').hidden, true);
+  assert.equal(el('usage-sum').textContent, 'sesión 0 · sala 10250');
 });
 
 test('presupuesto es configurable y los contadores de salas son independientes', async () => {

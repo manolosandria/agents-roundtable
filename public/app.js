@@ -216,19 +216,19 @@ function drawUsage() {
   const budget = num(u.budget); // sin presupuesto: no hay porcentaje
   const cost = num(u.total.costUsd);
   const s = u.session && typeof u.session === 'object' ? u.session : null;
-  const sUsed = s ? num(s.input) + num(s.output) : used, sCost = s ? num(s.costUsd) : cost;
+  const sUsed = s ? num(s.input) + num(s.output) : 0, sCost = s ? num(s.costUsd) : cost;
   const calls = Array.isArray(u.calls) ? u.calls.filter(c => c && num(c.input) + num(c.cached) > 0) : [];
   const avg = calls.length ? calls.reduce((a, c) => a + num(c.input) + num(c.cached), 0) / calls.length : 0;
   usageStats = { sUsed, sCost, avg }; drawStats();
   usageCycle = { session: [tok(sUsed), 'sesión'], cost: [sCost ? '$' + sCost.toFixed(2) : '—', 'coste'], avg: [avg ? tok(avg) : '—', 'entrada/llamada'] };
   drawCycle();
-  const pct = budget ? used / budget * 100 : 0;
+  const pct = budget ? sUsed / budget * 100 : 0;
   el('u-budget').hidden = !budget;
   el('usage-arc').style.width = Math.min(pct, 100).toFixed(1) + '%';
   el('u-budget').classList.toggle('amber', pct >= 75 && pct < 90); el('u-budget').classList.toggle('red', pct >= 90);
   el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
   const since = s?.since != null && !Number.isNaN(new Date(s.since).getTime()) ? new Date(s.since).toLocaleString('es-MX') : '';
-  el('usage-sum').textContent = `sala ${tok(used)}` + (budget ? ` de ${tok(budget)}` : '') + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
+  el('usage-sum').textContent = `sesión ${tok(sUsed)}` + (budget ? ` de ${tok(budget)}` : '') + ` · sala ${tok(used)}`;
   drawUsageTip(s, since, u.total, cost);
   if (el('usage-tip').matches(':popover-open')) showUsageTip(); // si está abierto, se refresca en su sitio
   const list = el('usage-agents'); list.replaceChildren();

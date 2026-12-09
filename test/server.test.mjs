@@ -48,6 +48,21 @@ test('compact combina resumen anterior, conserva ocho mensajes y usa Sonnet low 
   assert.deepEqual(r.messages.at(-1).summary, r.summary);
   assert.ok(!history(r).includes('nuevo 3'));
   assert.match(history(r), /nuevo 4/);
+  assert.match(history(r), /### Sistema\nHistorial comprimido \(4 mensajes\)/);
+});
+
+test('history filtra avisos internos y conserva aprobaciones y mantenimiento sin cifras de tokens', () => {
+  const store = new Store(null), r = store.createRoom({});
+  store.push(r, { role: 'system', text: 'AVISO_INTERNO' });
+  store.push(r, { role: 'system', kind: 'approval', text: 'APROBACION_VISIBLE' });
+  store.push(r, { role: 'system', kind: 'summary', text: '🗜 Historial comprimido (12 mensajes) · tokens 99999' });
+  store.push(r, { role: 'system', kind: 'session', text: 'Sesión cerrada: entrada 54321, caché 67890, salida 12345.' });
+  store.push(r, { role: 'agent', kind: 'pass', text: '[PASO]' });
+  const rendered = history(r);
+  assert.match(rendered, /### Sistema\nAPROBACION_VISIBLE/);
+  assert.match(rendered, /### Sistema\nHistorial comprimido \(12 mensajes\)/);
+  assert.match(rendered, /### Sistema\nHistorial reiniciado por la Persona; los pendientes de comprimir o reiniciar ya están hechos/);
+  assert.doesNotMatch(rendered, /AVISO_INTERNO|99999|54321|67890|12345|\[PASO\]/);
 });
 
 test('si compact falla o devuelve un resumen excesivo conserva resumen y mensajes', async () => {
@@ -190,8 +205,13 @@ test('reset archiva mensajes y resumen antes de vaciar; permite conservar o quit
   assert.equal(r.messages.length, 1);
   assert.equal(r.messages[0].kind, 'session');
   assert.equal(r.summary.text, 'Resumen previo');
+  assert.equal(r.summary.upTo, before[0].id); // El marcador archivado ya no está en messages.
+  assert.match(history(r), /### Sistema\nHistorial reiniciado por la Persona; los pendientes de comprimir o reiniciar ya están hechos/);
+  assert.match(buildPrompt(r, r.agents[1]), /Historial reiniciado por la Persona/);
+  assert.doesNotMatch(history(r), /Sesión cerrada:|entrada|caché|salida/);
   assert.equal((await call('POST', `/api/rooms/${r.id}/reset`, { keepSummary: false })).status, 200);
   assert.equal(r.summary, null);
+  assert.match(history(r), /Historial reiniciado por la Persona/);
   assert.equal((await readdir(dir)).length, 2);
 });
 

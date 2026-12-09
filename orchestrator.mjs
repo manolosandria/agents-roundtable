@@ -874,14 +874,16 @@ export class Store {
     r.usage.calls = r.usage.calls.slice(-200);
     const prev = Object.hasOwn(r.usage.byAgent, id) ? r.usage.byAgent[id] : null;
     const entry = prev || { input: 0, cached: 0, output: 0, turns: 0, last: null, samples: [] };
-    const samples = (entry.samples || []).slice(-31);
+    // Las muestras antiguas incluían caché y no son comparables con este criterio.
+    const samples = entry.sampleMetric === 'input+output' ? (entry.samples || []).slice(-31) : [];
     const sorted = samples.slice().sort((a, b) => a - b);
     const middle = Math.floor(sorted.length / 2);
     const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : null;
-    const tokens = usage.input + usage.cached + usage.output;
+    const tokens = usage.input + usage.output;
     entry.name = agent.name || id;
-    entry.last = { ...usage, at, warning: usage.input + usage.cached > 150_000 || (median !== null && tokens > median * 3) };
+    entry.last = { ...usage, at, warning: tokens > 150_000 || (median !== null && tokens > median * 3) };
     entry.samples = [...samples, tokens].slice(-31);
+    entry.sampleMetric = 'input+output';
     entry.turns++;
     for (const key of ['input', 'cached', 'output']) {
       entry[key] += usage[key];
@@ -929,12 +931,20 @@ export class Store {
 // --- prompts -------------------------------------------------------------
 function pendingMessages(r) {
   const index = r.summary?.upTo ? r.messages.findIndex(m => m.id === r.summary.upTo) : -1;
-  return r.messages.slice(index + 1);
+  // Tras reset el marcador conservado puede estar solo en el archivo histórico.
+  return index < 0 ? r.messages : r.messages.slice(index + 1);
 }
 export function history(r, upload = () => null) {
   const hist = [];
-  const msgs = pendingMessages(r).filter(m => m.kind !== 'pass' && (m.role !== 'system' || m.kind === 'approval'));
+  const msgs = pendingMessages(r).filter(m => m.kind !== 'pass' && (m.role !== 'system' || ['approval', 'summary', 'session'].includes(m.kind)));
   for (const m of msgs) {
+    if (m.role === 'system' && ['summary', 'session'].includes(m.kind)) {
+      const text = m.kind === 'session'
+        ? 'Historial reiniciado por la Persona; los pendientes de comprimir o reiniciar ya están hechos'
+        : m.text.match(/Historial comprimido \(\d+ mensajes\)/)?.[0] || 'Historial comprimido';
+      hist.push('### Sistema\n' + text + '\n');
+      continue;
+    }
     const who = m.role === 'human' ? 'Persona' : m.role === 'system' ? 'Sistema' : m.name + ' (' + ENGINES[m.engine] + ')';
     const atts = m.attachments?.length
       ? '\nAdjuntos (puedes leerlos con tus herramientas):\n' + m.attachments.map(a => {
