@@ -242,7 +242,7 @@ export class Store {
       if (!Array.isArray(input.allow) || input.allow.length > 50 || !input.allow.every(x => typeof x === 'string' && RULE.test(x))) throw fail(400, 'Reglas permitidas inválidas.');
       const previous = this.rules(r).rules;
       r.allow = [...new Set(input.allow)];
-      r.ruleMetadata = [...previous.filter(x => x.decision === 'denied' || r.allow.includes(x.rule)), ...r.allow.filter(rule => !previous.some(x => x.rule === rule && x.decision === 'approved')).map(rule => ({ rule, decision: 'approved', agentId: null, role: null, decidedBy: 'Persona', decidedAt: Date.now() }))];
+      r.ruleMetadata = [...previous.filter(x => x.decision === 'denied' || r.allow.includes(x.rule)), ...r.allow.filter(rule => !previous.some(x => x.rule === rule && x.decision === 'approved')).map(rule => ({ rule, decision: 'approved', agentId: null, role: null, decidedBy: 'Persona', decidedAt: Date.now(), source: 'tabla' }))];
     }
     if ('sensitive' in input) {
       if (!Array.isArray(input.sensitive) || input.sensitive.length > 40) throw fail(400, 'Lista sensible inválida.');
@@ -287,25 +287,29 @@ export class Store {
     const stored = r.ruleMetadata || [];
     const rules = stored.filter(x => x.decision === 'denied' || r.allow.includes(x.rule));
     for (const rule of r.allow) if (!rules.some(x => x.rule === rule && x.decision === 'approved')) rules.push({ rule, decision: 'approved', agentId: null, role: null, decidedBy: null, decidedAt: null });
-    return { rules, sensitive: r.sensitive, enforcement: { claude: 'cli', codex: 'instructions' } };
+    return { rules: rules.map(x => ({ ...x, source: x.source || null })), sensitive: r.sensitive, enforcement: { claude: 'cli', codex: 'instructions' } };
   }
 
   async updateRules(id, input) {
     const r = this.room(id);
     if (this.runs.has(id) || this.maintenance.has(id)) throw fail(409, 'No se pueden editar permisos durante un turno.');
     if (!Array.isArray(input.rules) || input.rules.length > 50) throw fail(400, 'Se requieren hasta 50 reglas.');
-    const seen = new Set();
+    const seen = new Set(), existing = this.rules(r).rules;
     const rules = input.rules.map(x => {
       if (!x || typeof x.rule !== 'string' || !RULE.test(x.rule) || !['approved', 'denied'].includes(x.decision)) throw fail(400, 'Regla o decisión inválida.');
-      const agentId = x.agentId ?? null, role = x.role ?? null;
+      const original = existing.find(p => p.rule === x.rule &&
+        (!Object.hasOwn(x, 'agentId') || p.agentId === x.agentId) &&
+        (!Object.hasOwn(x, 'role') || p.role === x.role));
+      const agentId = Object.hasOwn(x, 'agentId') ? x.agentId ?? null : original?.agentId ?? null;
+      const role = Object.hasOwn(x, 'role') ? x.role ?? null : original?.role ?? null;
       if (agentId !== null && !r.agents.some(a => a.id === agentId)) throw fail(400, 'Agente de regla inválido.');
       if (role !== null && !['member', 'orchestrator'].includes(role)) throw fail(400, 'Rol de regla inválido.');
       if (isHardDeniedRule(x.rule) && x.decision === 'approved') throw fail(400, 'Esta regla requiere aprobación temporal.');
       const key = JSON.stringify([x.rule, agentId, role]);
       if (seen.has(key)) throw fail(400, 'Regla duplicada.');
       seen.add(key);
-      const previous = (r.ruleMetadata || []).find(p => p.rule === x.rule && p.agentId === agentId && p.role === role && p.decision === x.decision);
-      return previous || { rule: x.rule, decision: x.decision, agentId, role, decidedBy: 'Persona', decidedAt: Date.now() };
+      const previous = existing.find(p => p.rule === x.rule && p.agentId === agentId && p.role === role && p.decision === x.decision);
+      return previous || { rule: x.rule, decision: x.decision, agentId, role, decidedBy: 'Persona', decidedAt: Date.now(), source: 'tabla' };
     });
     // Validar sensible antes de sustituir las reglas, incluso si falla su regex.
     if ('sensitive' in input) await this.updateRoom(id, { sensitive: input.sensitive });
@@ -313,6 +317,16 @@ export class Store {
     r.allow = [...new Set(rules.filter(x => x.decision === 'approved').map(x => x.rule))];
     this.changed(r);
     return this.rules(r);
+  }
+
+  removeLegacyDeniedRules(id) {
+    const r = this.room(id);
+    if (this.runs.has(id) || this.maintenance.has(id)) throw fail(409, 'No se pueden editar permisos durante un turno.');
+    const previous = r.ruleMetadata || [];
+    const rules = previous.filter(x => x.decision !== 'denied' || x.source);
+    const removed = previous.length - rules.length;
+    if (removed) { r.ruleMetadata = rules; this.changed(r); }
+    return { removed };
   }
 
   roomHistory(id, query = new URLSearchParams()) {
@@ -703,7 +717,7 @@ export class Store {
       if (isHardDeniedRule(rule)) continue;
       if (r.allow.includes(rule) && !r.ruleMetadata.some(x => x.rule === rule)) r.ruleMetadata.push({ rule, decision: 'approved', agentId: null, role: null, decidedBy: null, decidedAt: null });
       r.ruleMetadata = r.ruleMetadata.filter(x => !(x.rule === rule && x.agentId === entry.agentId));
-      r.ruleMetadata.push({ rule, decision: 'approved', agentId: entry.agentId || null, role: null, decidedBy: by, decidedAt: entry.decidedAt });
+      r.ruleMetadata.push({ rule, decision: 'approved', agentId: entry.agentId || null, role: null, decidedBy: by, decidedAt: entry.decidedAt, source: 'peticion' });
     }
     if (approve && by === 'Persona' && /^salir a internet[.!]?$/i.test(entry.request.trim())) r.network = true;
     if (approve) for (const rule of leadingRules(entry.request)) {

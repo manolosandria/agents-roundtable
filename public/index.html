@@ -159,8 +159,8 @@
       <div class="seg" role="group" aria-label="Modo de edición"><button type="button" id="r-mode-table" aria-pressed="true">Tabla</button><button type="button" id="r-mode-text" aria-pressed="false">Texto</button></div>
       <span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Aprobadas: comandos que Claude puede ejecutar sin preguntar. Pasan por ti: acciones que siempre te consultan (etiqueta + patrón regex). Si el servidor no guarda quién decidió o cuándo, aparece «—».</span></span>
     </div>
-    <div id="r-table-box"><table class="rules"><thead><tr><th>Regla</th><th>Estado</th><th>Aplica a</th><th>Decidió</th><th></th></tr></thead><tbody id="r-body"></tbody></table>
-      <div class="row"><button type="button" id="r-add-allow">+ Regla aprobada</button><button type="button" id="r-add-sens">+ Pasa por mí</button></div></div>
+    <div id="r-table-box"><table class="rules"><thead><tr><th>Regla</th><th>Estado</th><th>Ámbito</th><th>Origen</th><th>Decidió</th><th></th></tr></thead><tbody id="r-body"></tbody></table>
+      <div class="row"><button type="button" id="r-add-allow">+ Regla aprobada</button><button type="button" id="r-add-sens">+ Pasa por mí</button><button type="button" id="r-clean-legacy" hidden>Quitar rechazos antiguos</button></div></div>
     <div id="r-text-box" hidden class="stack">
       <label class="field">Reglas aprobadas (una por línea)<textarea id="s-allow" rows="5" placeholder="Bash(npm run build:*)"></textarea></label>
       <label class="field">Pasan por mí: «Etiqueta | patrón regex», una por línea<textarea id="s-sensitive" rows="6"></textarea></label>

@@ -541,10 +541,11 @@ async function loadRules() {
   rulesDraft = { rules: (d.rules || []).map(r => ({ ...r })), sensitive: (d.sensitive || []).map(s => ({ ...s })) };
 }
 const who = r => r.agentId ? (room.agents.find(a => a.id === r.agentId)?.name || r.agentId) : r.role ? (r.role === 'orchestrator' ? 'Orquestador' : 'Miembros') : 'Todos';
+const sourceLabel = s => s === 'tabla' ? 'Tabla' : s === 'peticion' ? 'Petición' : 'Desconocido';
 const whenStr = t => t ? new Date(t).toLocaleString('es-MX', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 // Texto: una regla por línea; «!» delante = rechazada
 const parseAllow = t => t.split('\n').map(x => x.trim()).filter(Boolean).map(l => l.startsWith('!') ? { rule: l.slice(1).trim(), decision: 'denied' } : { rule: l, decision: 'approved' });
-const mergeRules = parsed => parsed.map(p => rulesDraft.rules.find(r => r.rule === p.rule && r.decision === p.decision) || { ...p, agentId: null, role: null });
+const mergeRules = parsed => parsed.map(p => rulesDraft.rules.find(r => r.rule === p.rule && r.decision === p.decision) || (o => ({ ...p, agentId: o?.agentId ?? null, role: o?.role ?? null }))(rulesDraft.rules.find(r => r.rule === p.rule)));
 const parseSens = t => t.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const i = l.indexOf('|'); return { label: l.slice(0, i).trim(), pattern: l.slice(i + 1).trim() }; });
 function drawRules() {
   el('r-error').textContent = '';
@@ -564,16 +565,22 @@ function drawRules() {
     del.onclick = () => { rulesDraft.rules.splice(i, 1); drawRules(); };
     const st = h('button', { type: 'button', className: 'state ' + (r.decision === 'denied' ? 'no' : 'ok'), title: 'Clic para alternar', textContent: r.decision === 'denied' ? 'Rechazada' : 'Aprobada' });
     st.onclick = () => { r.decision = r.decision === 'denied' ? 'approved' : 'denied'; drawRules(); };
-    rows.push(h('tr', {}, cell(inp), cell(st), cell(who(r)), cell(r.decidedBy ? r.decidedBy + (r.decidedAt ? ' · ' + whenStr(r.decidedAt) : '') : '—'), cell(del)));
+    let scope = who(r);
+    if (r.agentId || r.role) {
+      scope = h('button', { type: 'button', title: 'Clic para aplicar a todos', textContent: who(r) + ' → Todos' });
+      scope.onclick = () => { r.agentId = null; r.role = null; drawRules(); };
+    }
+    rows.push(h('tr', {}, cell(inp), cell(st), cell(scope), cell(sourceLabel(r.source)), cell(r.decidedBy ? r.decidedBy + (r.decidedAt ? ' · ' + whenStr(r.decidedAt) : '') : '—'), cell(del)));
   });
   rulesDraft.sensitive.forEach((s, i) => {
     const label = h('input', { value: s.label, ariaLabel: 'Etiqueta', placeholder: 'Etiqueta' }), pat = h('input', { value: s.pattern, ariaLabel: 'Patrón regex', placeholder: 'patrón regex', className: 'mono' });
     label.oninput = () => { s.label = label.value; }; pat.oninput = () => { s.pattern = pat.value; };
     const del = h('button', { type: 'button', className: 'icon-btn small', title: 'Quitar', ariaLabel: 'Quitar regla', textContent: '✕' });
     del.onclick = () => { rulesDraft.sensitive.splice(i, 1); drawRules(); };
-    rows.push(h('tr', {}, cell(h('div', { className: 'two' }, label, pat)), cell(h('span', { className: 'state ask', textContent: 'Pasa por mí' })), cell('Todos los agentes'), cell('Persona'), cell(del)));
+    rows.push(h('tr', {}, cell(h('div', { className: 'two' }, label, pat)), cell(h('span', { className: 'state ask', textContent: 'Pasa por mí' })), cell('Todos los agentes'), cell('Tabla'), cell('Persona'), cell(del)));
   });
-  if (!rows.length) rows.push(h('tr', {}, h('td', { colSpan: 5, className: 'caption none', textContent: 'Sin reglas.' })));
+  el('r-clean-legacy').hidden = !rulesDraft.rules.some(r => r.decision === 'denied' && !r.source);
+  if (!rows.length) rows.push(h('tr', {}, h('td', { colSpan: 6, className: 'caption none', textContent: 'Sin reglas.' })));
   el('r-body').replaceChildren(...rows);
 }
 function syncRulesFromText() { if (rulesText) rulesDraft = { rules: mergeRules(parseAllow(el('s-allow').value)), sensitive: parseSens(el('s-sensitive').value) }; }
@@ -582,6 +589,14 @@ el('r-mode-table').onclick = () => { syncRulesFromText(); rulesText = false; dra
 el('r-mode-text').onclick = () => { rulesText = true; drawRules(); };
 el('r-add-allow').onclick = () => { rulesDraft.rules.push({ rule: '', decision: 'approved', agentId: null, role: null }); drawRules(); el('r-body').querySelector('tr:last-of-type')?.scrollIntoView?.(); };
 el('r-add-sens').onclick = () => { rulesDraft.sensitive.push({ label: '', pattern: '' }); drawRules(); };
+el('r-clean-legacy').onclick = async () => {
+  const n = rulesDraft.rules.filter(r => r.decision === 'denied' && !r.source).length;
+  if (!confirm(`Se quitarán ${n} rechazo(s) antiguo(s) de origen desconocido. Los rechazos añadidos desde la tabla se conservan. Los cambios sin guardar en la tabla se descartan. ¿Continuar?`)) return;
+  try {
+    const d = await api('DELETE', `/api/rooms/${room.id}/rules/denied-legacy`);
+    await loadRules(); drawRules(); status(`Rechazos antiguos quitados: ${d?.removed ?? 0}.`);
+  } catch (e) { el('r-error').textContent = e.message; }
+};
 el('r-undo').onclick = guard(async () => { await loadRules(); drawRules(); });
 el('r-save').onclick = async () => {
   syncRulesFromText();

@@ -54,6 +54,7 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
     ['GET', /^\/api\/usage$/, () => store.usageOverview()],
     ['GET', /^\/api\/rooms\/([\w-]+)\/rules$/, ([id]) => store.rules(store.room(id))],
     ['PATCH', /^\/api\/rooms\/([\w-]+)\/rules$/, ([id], b) => store.updateRules(id, b)],
+    ['DELETE', /^\/api\/rooms\/([\w-]+)\/rules\/denied-legacy$/, ([id]) => store.removeLegacyDeniedRules(id)],
     ['GET', /^\/api\/rooms\/([\w-]+)\/history$/, ([id], _, query) => store.roomHistory(id, query)],
     ['GET', /^\/api\/limits$/, () => limits.value],
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],

@@ -523,19 +523,97 @@ test('PATCH allow conserva auditoría, ámbito y rechazos manuales; solo atribuy
   r.ruleMetadata = [scoped, denied];
   const path = `/api/rooms/${r.id}`;
   assert.equal((await call('PATCH', path, { allow: [...r.allow, added] })).status, 200);
-  assert.deepEqual(r.ruleMetadata.find(x => x.rule === rule), scoped);
-  assert.deepEqual(r.ruleMetadata.find(x => x.rule === denied.rule), denied);
+  assert.deepEqual(r.ruleMetadata.find(x => x.rule === rule), { ...scoped, source: null });
+  assert.deepEqual(r.ruleMetadata.find(x => x.rule === denied.rule), { ...denied, source: null });
   assert.equal(r.ruleMetadata.find(x => x.rule === 'Bash(node --test:*)').decidedBy, null);
   const fresh = r.ruleMetadata.find(x => x.rule === added);
   assert.equal(fresh.decidedBy, 'Persona');
   assert.equal(typeof fresh.decidedAt, 'number');
   assert.equal(fresh.agentId, null);
   assert.equal(fresh.role, null);
+  assert.equal(fresh.source, 'tabla');
   const before = structuredClone(r.ruleMetadata);
   await call('PATCH', path, { allow: [...r.allow] });
   assert.deepEqual(r.ruleMetadata, before);
   await call('PATCH', path, { allow: [added] });
-  assert.deepEqual(r.ruleMetadata, [denied, fresh]);
+  assert.deepEqual(r.ruleMetadata, [{ ...denied, source: null }, fresh]);
+});
+
+test('GET rules expone origen desconocido sin modificar reglas antiguas; decide registra peticion', async t => {
+  const { store, call } = await serve(t), r = store.createRoom({});
+  const legacy = { rule: 'Bash(npm install:*)', decision: 'denied', agentId: null, role: null, decidedBy: 'Persona', decidedAt: 1 };
+  r.ruleMetadata = [legacy];
+  r.allow = ['Bash(node --test:*)'];
+  const before = structuredClone(r);
+  const data = await (await call('GET', `/api/rooms/${r.id}/rules`)).json();
+  assert.ok(data.rules.every(x => x.source === null));
+  assert.deepEqual(r, before);
+  store.decide(r, { request: 'Bash(npm test:*)', agentId: r.agents[1].id }, true, 'Persona');
+  const approved = (await (await call('GET', `/api/rooms/${r.id}/rules`)).json()).rules.find(x => x.rule === 'Bash(npm test:*)');
+  assert.equal(approved.source, 'peticion');
+  assert.equal(approved.agentId, r.agents[1].id);
+});
+
+test('PATCH rules crea reglas de tabla para todos y conserva ámbito omitido y origen existentes', async t => {
+  const { store, call } = await serve(t), r = store.createRoom({});
+  const path = `/api/rooms/${r.id}/rules`, rule = 'Bash(npm test:*)';
+  store.decide(r, { request: rule, agentId: r.agents[1].id }, true, 'Orquestador');
+  const scoped = structuredClone(r.ruleMetadata[0]);
+  const fresh = { rule: 'Bash(node --check:*)', decision: 'approved', source: 'peticion' };
+  let response = await call('PATCH', path, { rules: [{ rule, decision: 'approved' }, fresh] });
+  assert.equal(response.status, 200);
+  let data = await response.json();
+  assert.deepEqual(data.rules[0], scoped);
+  assert.equal(data.rules[1].agentId, null);
+  assert.equal(data.rules[1].role, null);
+  assert.equal(data.rules[1].source, 'tabla', 'el cliente no puede inventar el origen');
+  response = await call('PATCH', path, { rules: [{ rule, decision: 'approved', agentId: null }] });
+  data = await response.json();
+  assert.equal(data.rules[0].agentId, null);
+  assert.equal(data.rules[0].source, 'tabla');
+  assert.equal(data.rules[0].decidedBy, 'Persona');
+});
+
+test('DELETE denied-legacy quita solo rechazos sin origen, persiste y no toca otras salas', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mesa-legacy-rules-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'rooms.json');
+  const { store, call } = await serve(t, { dataFile: file }), r = store.createRoom({}), other = store.createRoom({});
+  const legacy = { rule: 'Bash(npm install:*)', decision: 'denied' };
+  const approved = { rule: 'Bash(npm test:*)', decision: 'approved' };
+  r.ruleMetadata = [legacy, { ...legacy, source: null }, { ...legacy, source: '' }, approved];
+  r.allow = [approved.rule];
+  other.ruleMetadata = [structuredClone(legacy)];
+  const path = `/api/rooms/${r.id}/rules/denied-legacy`;
+  const response = await call('DELETE', path);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { removed: 3 });
+  assert.deepEqual(r.ruleMetadata, [approved]);
+  assert.deepEqual(r.allow, [approved.rule]);
+  assert.deepEqual(other.ruleMetadata, [legacy]);
+  await store.flush();
+  const loaded = new Store(file); await loaded.load();
+  assert.deepEqual(loaded.room(r.id).ruleMetadata, [approved]);
+  assert.deepEqual(await (await call('DELETE', path)).json(), { removed: 0 });
+  assert.equal((await call('DELETE', '/api/rooms/missing/rules/denied-legacy')).status, 404);
+});
+
+test('DELETE denied-legacy conserva rechazos de tabla y bloquea cambios durante turnos o mantenimiento', async t => {
+  const { store, call } = await serve(t), r = store.createRoom({});
+  const path = `/api/rooms/${r.id}/rules`;
+  await call('PATCH', path, { rules: [{ rule: 'Bash(npm install:*)', decision: 'denied' }] });
+  const manual = structuredClone(r.ruleMetadata);
+  assert.equal(manual[0].source, 'tabla');
+  r.ruleMetadata.push({ rule: 'Bash(git commit:*)', decision: 'denied' });
+  const before = structuredClone(r.ruleMetadata);
+  for (const busy of [store.runs, store.maintenance]) {
+    if (busy instanceof Map) busy.set(r.id, {}); else busy.add(r.id);
+    assert.equal((await call('DELETE', path + '/denied-legacy')).status, 409);
+    assert.deepEqual(r.ruleMetadata, before);
+    busy.delete(r.id);
+  }
+  assert.deepEqual(await (await call('DELETE', path + '/denied-legacy')).json(), { removed: 1 });
+  assert.deepEqual(r.ruleMetadata, manual);
 });
 
 test('API de reglas valida antes de guardar, conserva auditoría y aplica ámbito y rechazos a Claude', async t => {
