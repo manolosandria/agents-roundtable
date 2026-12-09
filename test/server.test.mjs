@@ -447,8 +447,8 @@ test('API de consumo monitorea salas sin exponer sus mensajes ni generar llamada
   const response = await call('GET', '/api/usage'), data = await response.json();
   assert.equal(response.status, 200);
   const main = data.rooms.find(x => x.id === r.id), work = data.rooms.find(x => x.id === other.id);
-  assert.equal(main.averageInput, 50);
-  assert.equal(main.recentAverageInput, 50);
+  assert.equal(main.averageInput, 20); // (10 + 30) / 2, sin caché.
+  assert.equal(main.recentAverageInput, 20);
   assert.equal(main.calls, 2);
   assert.equal(main.last.input, 30);
   assert.equal(main.session.output, 7);
@@ -456,6 +456,7 @@ test('API de consumo monitorea salas sin exponer sus mensajes ni generar llamada
   assert.equal(main.session.costUsd, 0.01);
   assert.equal(work.running, true);
   assert.equal(work.averageInput, null);
+  assert.equal(work.recentAverageInput, null);
   assert.equal(work.costUsd, null);
   assert.equal(work.session.costUsd, null);
   assert.equal(work.last, null);

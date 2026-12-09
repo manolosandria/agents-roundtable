@@ -37,7 +37,7 @@ function hideInfo(o) {
 // Resumen de sesión: globo propio sobre el título TOKENS (hover/foco). Nunca a la vez que un (i).
 function showUsageTip() {
   const t = el('usage-tip'); if (!t.firstChild || el('usage').hidden) return;
-  hideAllInfo(null, true);
+  hideAllInfo(null, true); hideRowTip();
   if (!t.matches(':popover-open')) t.showPopover();
   placeTip(el('usage-fold'), t, 'left');
 }
@@ -179,6 +179,44 @@ const tok = n => new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFr
 const num = v => (Number.isFinite(v) && v > 0 ? v : 0);
 const exactFmt = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 0 });
 let usageExact = lsGet('mesa-usage-exact', '0') === '1';
+const fmtN = n => usageExact ? exactFmt.format(Math.round(n)) : tok(n); // cifra corta o exacta según el modo global
+// Cualquier cifra con [data-num] alterna corto/exacto en todo el panel.
+function toggleExact() {
+  usageExact = !usageExact; lsSet('mesa-usage-exact', usageExact ? '1' : '0');
+  if (room?.usage?.total) drawUsage();
+  drawAllUsageRows();
+}
+document.addEventListener('click', e => { if (e.target.closest?.('[data-num]')) toggleExact(); });
+// Globo propio para filas de agente y de sala (sustituye al title nativo): hover/foco, Esc y salir lo cierran.
+const rowTip = () => el('row-tip');
+let rowTipFor = null;
+function showRowTip(li) {
+  const t = rowTip(), rows = li._tip; if (!t || !rows) return;
+  hideUsageTip();
+  t.replaceChildren(...rows.map(([k, label, v]) => k === 'warn' ? h('div', { className: 'ut-row ut-warn', textContent: '⚠ ' + label }) : k === 'txt' ? h('div', { className: 'ut-row', textContent: label }) : utRow(k, label, v)));
+  if (!t.matches(':popover-open')) t.showPopover();
+  rowTipFor = li; placeTip(li, t, 'left');
+}
+const hideRowTip = () => { const t = rowTip(); rowTipFor = null; if (t?.matches(':popover-open')) t.hidePopover(); };
+for (const [ev, fn] of [['mouseover', e => { const li = e.target.closest?.('li[data-tip]'); if (li && li !== rowTipFor) showRowTip(li); }],
+  ['mouseout', e => { const li = e.target.closest?.('li[data-tip]'); if (li && !li.contains(e.relatedTarget) && !li.matches(':focus-within')) hideRowTip(); }],
+  ['focusin', e => { const li = e.target.closest?.('li[data-tip]'); if (li && e.target.matches(':focus-visible')) showRowTip(li); }],
+  ['focusout', e => { if (e.target.closest?.('li[data-tip]')) hideRowTip(); }],
+  ['keydown', e => { if (e.key === 'Escape') hideRowTip(); }]]) document.addEventListener(ev, fn);
+addEventListener('resize', hideRowTip);
+addEventListener('scroll', e => { if (rowTipFor && e.target.contains?.(rowTipFor)) hideRowTip(); }, true); // el autoscroll del chat no lo cierra
+// Repinta una lista de filas con globo conservando foco y globo abierto (por data-key): el refresco cada 5 s no los pierde.
+function redrawTipList(list, items) {
+  const a = document.activeElement, fLi = list.contains(a) ? a.closest('li') : null, fNum = !!a?.dataset?.num;
+  const fKey = fLi?.dataset.key, tKey = list.contains(rowTipFor) ? rowTipFor.dataset.key : null;
+  list.replaceChildren(...items);
+  const find = k => k == null ? null : items.find(li => li.dataset.key === k);
+  const nf = find(fKey); if (nf) (fNum ? nf.querySelector('[data-num]') || nf : nf).focus({ preventScroll: true });
+  if (tKey != null) { const nt = find(tKey); if (nt) showRowTip(nt); else hideRowTip(); }
+}
+// Fila con globo: li enfocable por teclado; el globo se rellena con [clave-icono, etiqueta, valor].
+const tipLi = (cls, rows, ...kids) => { const li = h('li', { className: cls, tabIndex: 0 }, ...kids); li.dataset.tip = '1'; li._tip = rows; return li; };
+const numBtn = text => { const b = h('button', { type: 'button', className: 'numbtn', textContent: text, ariaLabel: text + '. Pulsa para alternar cifra corta o exacta' }); b.dataset.num = '1'; return b; };
 // Iconos del globo de resumen: constantes fijas (sin datos del usuario), por eso se pueden insertar como HTML.
 const UT_ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -199,7 +237,7 @@ function drawUsageTip(s, since, total, cost) {
 }
 function drawStats() {
   const u = usageStats; if (!u) return;
-  const f = n => usageExact ? exactFmt.format(Math.round(n)) : tok(n);
+  const f = fmtN;
   el('u-session').textContent = f(u.sUsed);
   el('u-cost').textContent = u.sCost ? '$' + u.sCost.toFixed(usageExact ? 4 : 2) : '—';
   el('u-avg').textContent = u.avg ? f(u.avg) : '—';
@@ -207,7 +245,6 @@ function drawStats() {
   for (const b of el('u-stats').children) b.setAttribute('aria-pressed', usageExact);
 }
 let usageStats = null;
-el('u-stats').addEventListener('click', e => { if (!e.target.closest('.stat')) return; usageExact = !usageExact; lsSet('mesa-usage-exact', usageExact ? '1' : '0'); drawStats(); });
 function drawUsage() {
   const u = room?.usage, box = el('usage');
   if (!u?.total) { box.hidden = true; hideUsageTip(); return; }
@@ -217,10 +254,10 @@ function drawUsage() {
   const cost = num(u.total.costUsd);
   const s = u.session && typeof u.session === 'object' ? u.session : null;
   const sUsed = s ? num(s.input) + num(s.output) : 0, sCost = s ? num(s.costUsd) : cost;
-  const calls = Array.isArray(u.calls) ? u.calls.filter(c => c && num(c.input) + num(c.cached) > 0) : [];
-  const avg = calls.length ? calls.reduce((a, c) => a + num(c.input) + num(c.cached), 0) / calls.length : 0;
+  const calls = Array.isArray(u.calls) ? u.calls.filter(c => c && num(c.input) > 0) : []; // entrada sin caché
+  const avg = calls.length ? calls.reduce((a, c) => a + num(c.input), 0) / calls.length : 0;
   usageStats = { sUsed, sCost, avg }; drawStats();
-  usageCycle = { session: [tok(sUsed), 'sesión'], cost: [sCost ? '$' + sCost.toFixed(2) : '—', 'coste'], avg: [avg ? tok(avg) : '—', 'entrada/llamada'] };
+  usageCycle = { session: [fmtN(sUsed), 'sesión'], cost: [sCost ? '$' + sCost.toFixed(2) : '—', 'coste'], avg: [avg ? fmtN(avg) : '—', 'entrada/llamada'] };
   drawCycle();
   const pct = budget ? sUsed / budget * 100 : 0;
   el('u-budget').hidden = !budget;
@@ -228,10 +265,10 @@ function drawUsage() {
   el('u-budget').classList.toggle('amber', pct >= 75 && pct < 90); el('u-budget').classList.toggle('red', pct >= 90);
   el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
   const since = s?.since != null && !Number.isNaN(new Date(s.since).getTime()) ? new Date(s.since).toLocaleString('es-MX') : '';
-  el('usage-sum').textContent = `sesión ${tok(sUsed)}` + (budget ? ` de ${tok(budget)}` : '') + ` · sala ${tok(used)}`;
+  el('usage-sum').textContent = `sesión ${fmtN(sUsed)}` + (budget ? ` de ${fmtN(budget)}` : '') + ` · sala ${fmtN(used)}`;
   drawUsageTip(s, since, u.total, cost);
   if (el('usage-tip').matches(':popover-open')) showUsageTip(); // si está abierto, se refresca en su sitio
-  const list = el('usage-agents'); list.replaceChildren();
+  const list = el('usage-agents'), items = [];
   const entries = Object.entries(u.byAgent || {}).filter(([, e]) => e && typeof e === 'object')
     .sort(([, a], [, b]) => (num(b.input) + num(b.output)) - (num(a.input) + num(a.output)));
   const warns = entries.filter(([, e]) => e.last?.warning === true).length;
@@ -239,9 +276,12 @@ function drawUsage() {
   for (const [id, e] of entries) {
     const name = id === '_summary' ? 'Resúmenes' : room.agents.find(a => a.id === id)?.name || e.name || id;
     const warn = e.last?.warning === true;
-    list.append(h('li', { className: warn ? 'warn' : '', title: `${num(e.turns)} turnos · último: entrada ${num(e.last?.input)}, caché ${num(e.last?.cached)}, salida ${num(e.last?.output)}` + (warn ? ' · consumo anómalo' : '') },
-      h('span', { textContent: (warn ? '⚠ ' : '') + name }), h('span', { textContent: tok(num(e.input) + num(e.output)) })));
+    const rows = [['clock', 'Turnos', exactFmt.format(num(e.turns))], ['down', 'Entrada', exactFmt.format(num(e.input))], ['cache', 'Caché', exactFmt.format(num(e.cached))], ['up', 'Salida', exactFmt.format(num(e.output))]];
+    if (warn) rows.push(['warn', 'Consumo anómalo en el último turno']);
+    const li = tipLi(warn ? 'warn' : '', rows, h('span', { textContent: (warn ? '⚠ ' : '') + name }), numBtn(fmtN(num(e.input) + num(e.output))));
+    li.dataset.key = id; items.push(li);
   }
+  redrawTipList(list, items);
 }
 // --- límites de cuenta (globales, iguales en todas las salas) --------------
 // Regla: un % medido sirve como mínimo hasta resetsAt; pasado resetsAt no vale. Lo que falta no se pinta como 0.
@@ -329,6 +369,136 @@ function drawTimeline() {
   log.scrollTop = log.scrollHeight;
   requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
 }
+// --- formato automático del chat (solo nodos DOM con textContent; nunca innerHTML) ---
+function roleClass(agentId, human) {
+  if (human) return 'role-persona';
+  const a = room?.agents?.find(x => x.id === agentId);
+  if (!a) return 'role-sys';
+  if (a.role === 'orchestrator') return 'role-orq';
+  return /revis|review/i.test(a.persona || '') ? 'role-rev' : 'role-impl';
+}
+function mentionFor(name) {
+  const n = name.toLowerCase();
+  if (n === 'persona') return 'human';
+  const a = room?.agents?.find(x => x.name.toLowerCase() === n) || (n === 'orquestador' ? room?.agents?.find(x => x.role === 'orchestrator') : null);
+  return a ? a.engine : null;
+}
+// ** y * solo abren tras inicio/espacio/apertura (no en globs como src/**/*.ts ni Bash(x:*)) y cierran pegados al texto.
+const INLINE = /`([^`\n]+)`|(?<![^\s(\[{"'¿¡])\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)(?![\p{L}\p{N}_])|(?<![^\s(\[{"'¿¡])\*(?![\s*])([^*\n]*?[^\s*])\*(?![\p{L}\p{N}_*])|\[(CONSENSO|PASO)\]|(?<![\p{L}\p{N}_.])@([\p{L}\p{N}_-]+)/gu;
+function inlineNodes(text) {
+  const out = []; let last = 0, m; INLINE.lastIndex = 0;
+  while ((m = INLINE.exec(text))) {
+    const eng = m[5] ? mentionFor(m[5]) : null;
+    if (m[5] && !eng) continue;   // @alguien desconocido: se queda como texto
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[1] != null) out.push(h('code', { textContent: m[1] }));
+    else if (m[2] != null) out.push(h('strong', {}, ...inlineNodes(m[2])));
+    else if (m[3] != null) out.push(h('em', {}, ...inlineNodes(m[3])));
+    else if (m[4]) out.push(h('span', { className: 'pill-dir ' + m[4].toLowerCase(), textContent: m[4] }));
+    else out.push(h('span', { className: 'mention ' + eng, textContent: '@' + m[5] }));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+const DIRS = { ENCARGAR: '➜', INVOCAR: '✦', RETIRAR: '⊖', APROBAR: '⚠' };
+const DIR_START = /^\s*\[(ENCARGAR|INVOCAR|RETIRAR|APROBAR)\b/i;
+// Busca el ']' de cierre (fuera de comillas "…" o '…' tras '=') desde la línea i; devuelve el índice de línea final o -1.
+function directiveEnd(lines, i) {
+  let q = '', prev = '', depth = 0;
+  for (let j = i; j < Math.min(lines.length, i + 40); j++) {
+    const s = lines[j];
+    for (let k = 0; k < s.length; k++) {
+      const c = s[k];
+      if (q) { if (c === q && s[k - 1] !== '\\') q = ''; }
+      else if (c === '"' || (c === "'" && (s[k - 1] === '=' || (k === 0 && prev === '='))) ) q = c;
+      else if (c === '[') depth++;
+      else if (c === ']' && --depth === 0) return { line: j, col: k };
+    }
+    prev = s.at(-1) || '';
+  }
+  return -1;
+}
+function directiveCard(src) {
+  const m = /^\[\s*(\w+)\s*:?\s*([\s\S]*)\]$/.exec(src.trim());
+  const kind = m[1].toUpperCase(), rest = m[2];
+  const card = h('div', { className: 'dir dir-' + kind.toLowerCase() }, h('span', { className: 'dir-icon', textContent: DIRS[kind], ariaHidden: 'true' }), h('b', { className: 'dir-kind', textContent: kind }));
+  const body = h('div', { className: 'dir-fields' });
+  const re = /([\p{L}_][\p{L}\p{N}_-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s\]]+))/gu;
+  let f, any = false, left = rest;
+  // APROBAR es texto libre (p. ej. Bash(git -c user.name=x commit:*)): no se trocea en campos.
+  while (kind !== 'APROBAR' && (f = re.exec(rest))) {
+    any = true; left = left.replace(f[0], '');
+    const key = f[1], val = (f[2] ?? f[3] ?? f[4]).replace(/\\(["'\\])/g, '$1');
+    if (val.length > 100 || val.includes('\n')) {
+      body.append(h('details', { className: 'dir-long' }, h('summary', {}, h('span', { className: 'dir-key', textContent: key }), ' ' + val.slice(0, 70).replace(/\s+/g, ' ') + '…'), h('div', { className: 'dir-val', textContent: val })));
+    } else body.append(h('div', { className: 'dir-row' }, h('span', { className: 'dir-key', textContent: key }), h('span', { className: 'dir-val', textContent: val })));
+  }
+  left = left.trim();
+  if (left) body.append(h('div', { className: 'dir-row' }, h('span', { className: 'dir-val', textContent: left })));
+  if (any || left) card.append(body);
+  return card;
+}
+function renderRich(text) {
+  const frag = document.createDocumentFragment();
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const BLOCK = /^\s*(```|#{1,6}\s|[-*]\s+\S|\d+[.)]\s+\S)/;
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (!ln.trim()) { i++; continue; }
+    if (/^\s*```/.test(ln)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      frag.append(h('pre', {}, h('code', { textContent: buf.join('\n') })));
+      continue;
+    }
+    const hd = /^(#{1,6})\s+(.*)$/.exec(ln.trim());
+    if (hd) { frag.append(h('h' + Math.min(6, hd[1].length + 2), { className: 'rich-h' }, ...inlineNodes(hd[2]))); i++; continue; }
+    if (DIR_START.test(ln)) {
+      const end = directiveEnd(lines, i);
+      if (end !== -1) {
+        const src = lines.slice(i, end.line + 1); src[src.length - 1] = src.at(-1).slice(0, end.col + 1);
+        const tail = lines[end.line].slice(end.col + 1);
+        frag.append(directiveCard(src.join('\n')));
+        i = end.line + 1;
+        if (tail.trim()) lines.splice(i, 0, tail);
+        continue;
+      }
+    }
+    const ul = /^\s*[-*]\s+\S/.test(ln), ol = /^\s*\d+[.)]\s+\S/.test(ln);
+    if (ul || ol) {
+      const list = h(ol ? 'ol' : 'ul', {}); const mark = ol ? /^\s*\d+[.)]\s+/ : /^\s*[-*]\s+/;
+      if (ol) { const n = parseInt(ln, 10); if (n > 1) list.start = n; }
+      while (i < lines.length && mark.test(lines[i]) && (ol || !/^\s*\*\*/.test(lines[i]))) {
+        const li = h('li', {}, ...inlineNodes(lines[i].replace(mark, ''))); i++;
+        while (i < lines.length && lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && !mark.test(lines[i])) { li.append(h('br'), ...inlineNodes(lines[i].trim())); i++; }
+        list.append(li);
+      }
+      if (list.childElementCount) { frag.append(list); continue; }
+    }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !(buf.length && (BLOCK.test(lines[i]) || DIR_START.test(lines[i])))) buf.push(lines[i++]);
+    if (!buf.length) { buf.push(lines[i++]); }
+    const p = h('p', {});
+    buf.forEach((s, k) => { if (k) p.append(h('br')); p.append(...inlineNodes(s)); });
+    frag.append(p);
+  }
+  return frag;
+}
+// Caché por id de mensaje: drawTimeline repinta todo el historial; se clona el formato ya calculado.
+// La clave incluye texto y agentes (las menciones dependen de nombres y motores).
+const richCache = new Map();
+function richFor(m) {
+  const key = m.text + '\u0000' + (room?.agents || []).map(a => a.name + ':' + a.engine + ':' + a.role + ':' + (a.persona || '')).join('|');
+  let c = m.id != null && richCache.get(m.id);
+  if (!c || c.key !== key) {
+    c = { key, frag: renderRich(m.text) };
+    if (m.id != null) { richCache.delete(m.id); richCache.set(m.id, c); if (richCache.size > 2000) richCache.delete(richCache.keys().next().value); }
+  }
+  return c.frag.cloneNode(true);
+}
 function drawMessage(m, live) {
   const log = el('timeline');
   log.querySelector('.empty')?.remove();
@@ -338,15 +508,15 @@ function drawMessage(m, live) {
     h('summary', { textContent: '— resumido hasta aquí — ' + m.text }), h('div', { className: 'summary-text', textContent: m.summary?.text || '' }));
   else if (m.role === 'system') node = h('p', { className: 'sys' + (m.kind === 'approval' ? ' approval' : '') + (m.kind === 'turn' ? ' turn' + (m.text.startsWith('✖') ? ' fail' : '') : ''), textContent: m.text });
   else if (m.kind === 'pass') node = h('p', { className: 'sys', textContent: m.name + ' pasó.' });
-  else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) },
+  else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) + ' ' + roleClass(m.agentId, m.role === 'human') },
     h('header', {}, h('b', { textContent: m.name }), h('small', { textContent: (m.engine ? ENG[m.engine] + (m.model ? ' · ' + m.model : '') + ' · ' : '') + time(m.at) })),
-    h('div', { className: 'body', textContent: m.text }), attachmentsView(m));
+    h('div', { className: 'body rich' }, richFor(m)), attachmentsView(m));
   if (live) node.classList.add('live');
   // Respuesta de un agente en vivo: ocupa el sitio de su borrador y termina de escribirse desde donde iba.
   const draft = live && m.role === 'agent' ? [draftNode, endingDraft].find(d => d?.dataset.agent === m.agentId) : null;
   if (draft) { draft.dataset.final = '1'; if (draft === draftNode) draftNode = null; if (draft === endingDraft) endingDraft = null; }
   if (live && m.role === 'agent' && m.kind !== 'pass') {
-    const body = node.querySelector('.body'); body.textContent = draft?.querySelector('.body')?.textContent || '';
+    const body = node.querySelector('.body'); body.classList.remove('rich'); body.textContent = draft?.querySelector('.body')?.textContent || '';
     if (draft) { node.classList.remove('live'); draft.replaceWith(node); } else log.append(node);
     typeInto(body, m.text);
   } else { draft?.remove(); log.append(node); }
@@ -363,12 +533,24 @@ function typeInto(div, target) {
   if (!t) typers.set(div, t = { shown: div.textContent, target: '', raf: 0 });
   t.target = target;
   if (!target.startsWith(t.shown)) { const s = t.shown.trimStart(); t.shown = target.startsWith(s) ? s : ''; }
-  if (calm.matches || document.hidden) { t.shown = target; div.textContent = target; return; }
+  // Texto plano mientras se escribe; al terminar, un mensaje definitivo (no borrador) se sustituye por su versión formateada.
+  const settle = () => {
+    div.classList.remove('caret');
+    if (div.closest('.draft')) { div.classList.remove('rich'); div.textContent = t.target; return; }
+    // Si la persona tiene texto seleccionado dentro, no se reemplaza hasta que lo suelte (perdería la selección).
+    const sel = getSelection();
+    if (sel && !sel.isCollapsed && (div.contains(sel.anchorNode) || div.contains(sel.focusNode))) { setTimeout(() => { if (!t.raf && div.isConnected) settle(); }, 800); return; }
+    // Conserva la distancia al final del chat para que el cambio de altura no haga saltar la vista.
+    const log = el('timeline'), fromEnd = log.scrollHeight - log.scrollTop;
+    div.replaceChildren(renderRich(t.target)); div.classList.add('rich');
+    if (div.getBoundingClientRect().top < log.getBoundingClientRect().top) log.scrollTop = log.scrollHeight - fromEnd;
+  };
+  if (calm.matches || document.hidden) { t.shown = target; settle(); return; }
   const step = () => {
     const log = el('timeline'), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     const left = t.target.length - t.shown.length;
-    if (left <= 0) { t.raf = 0; div.textContent = t.target; div.classList.remove('caret'); }
-    else { t.shown = t.target.slice(0, t.shown.length + Math.max(2, Math.ceil(left / 25))); div.textContent = t.shown; div.classList.add('caret'); t.raf = requestAnimationFrame(step); }
+    if (left <= 0) { t.raf = 0; settle(); }
+    else { div.classList.remove('rich'); t.shown = t.target.slice(0, t.shown.length + Math.max(2, Math.ceil(left / 25))); div.textContent = t.shown; div.classList.add('caret'); t.raf = requestAnimationFrame(step); }
     if (stick && div.isConnected) log.scrollTop = log.scrollHeight;
   };
   if (!t.raf) t.raf = requestAnimationFrame(step);
@@ -390,7 +572,7 @@ function drawDraft(d) {
     draftNode?.remove();
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     log.querySelector('.empty')?.remove();
-    draftNode = h('article', { className: 'message draft live ' + d.engine, ariaBusy: 'true' },
+    draftNode = h('article', { className: 'message draft live ' + d.engine + ' ' + roleClass(d.agentId), ariaBusy: 'true' },
       h('header', {}, h('b', { textContent: d.name }), h('small', { textContent: ENG[d.engine] + (d.model ? ' · ' + d.model : '') }),
         h('span', { className: 'typing', title: 'Escribiendo' }, h('i'), h('i'), h('i'))),
       h('p', { className: 'activity' }), h('div', { className: 'body' }));
@@ -760,14 +942,22 @@ if ('Notification' in window && Notification.permission === 'default') {
 async function drawAllUsage() {
   if (document.hidden) return;
   let d; try { d = await api('GET', '/api/usage'); } catch { return; }
-  const rs = (d.rooms || []).filter(r => r.running || num(r.session?.input) + num(r.session?.output) + num(r.total?.input) + num(r.total?.output) > 0);
+  allUsageRooms = (d.rooms || []).filter(r => r.running || num(r.session?.input) + num(r.session?.output) + num(r.total?.input) + num(r.total?.output) > 0);
+  drawAllUsageRows();
+}
+let allUsageRooms = [];
+function drawAllUsageRows() {
+  const rs = allUsageRooms;
   el('all-usage').hidden = rs.length < 2; // con una sola sala ya está el bloque «Tokens»
-  el('all-usage-list').replaceChildren(...rs.sort((a, b) => b.running - a.running).map(r => {
-    const sess = r.session && typeof r.session === 'object' ? num(r.session.input) + num(r.session.output) : 0;
-    const avg = r.recentAverageInput || r.averageInput, cost = r.session?.costUsd;
-    return h('li', { className: r.running ? 'live' : '', title: `Entrada media reciente ${avg ? tok(avg) : '—'} por llamada` },
-      h('span', { textContent: (r.running ? '● ' : '') + r.name }),
-      h('b', { textContent: `${tok(sess)}${cost ? ' · $' + cost.toFixed(2) : ''}${avg ? ' · ⌀' + tok(avg) : ''}` }));
+  redrawTipList(el('all-usage-list'), [...rs].sort((a, b) => b.running - a.running).map(r => {
+    const s = r.session && typeof r.session === 'object' ? r.session : {};
+    const sess = num(s.input) + num(s.output);
+    const avg = r.recentAverageInput || r.averageInput, cost = s.costUsd;
+    const rows = [['txt', 'Sesión de «' + r.name + '»'], ['down', 'Entrada', exactFmt.format(num(s.input))], ['cache', 'Caché', exactFmt.format(num(s.cached))], ['up', 'Salida', exactFmt.format(num(s.output))]];
+    if (avg) rows.push(['down', 'Entrada media/llamada', exactFmt.format(avg)]);
+    const li = tipLi(r.running ? 'live' : '', rows, h('span', { textContent: (r.running ? '● ' : '') + r.name }),
+      numBtn(`${fmtN(sess)}${cost ? ' · $' + cost.toFixed(2) : ''}${avg ? ' · ⌀' + fmtN(avg) : ''}`));
+    li.dataset.key = String(r.id ?? r.name); return li;
   }));
 }
 drawAllUsage();

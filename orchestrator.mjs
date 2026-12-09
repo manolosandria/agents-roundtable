@@ -276,8 +276,8 @@ export class Store {
       const count = Object.values(usage.byAgent).reduce((sum, a) => sum + a.turns, 0);
       const last = Object.entries(usage.byAgent).map(([agentId, a]) => a.last && ({ ...a.last, agentId, agent: a.name })).filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
       return { id: r.id, name: r.name, running: this.runs.has(r.id) || this.maintenance.has(r.id), session: { ...usage.session, costUsd: usage.session.costUsd ?? null }, total: usage.total, budget: usage.budget, last,
-        calls: count, averageInput: count ? Math.round((usage.total.input + usage.total.cached) / count) : null,
-        recentAverageInput: calls.length ? Math.round(calls.reduce((n, c) => n + c.input + c.cached, 0) / calls.length) : null,
+        calls: count, averageInput: count ? Math.round(usage.total.input / count) : null,
+        recentAverageInput: calls.length ? Math.round(calls.reduce((n, c) => n + c.input, 0) / calls.length) : null,
         costUsd: usage.total.costUsd ?? null };
     }) };
   }

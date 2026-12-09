@@ -110,7 +110,7 @@ test('interfaz calcula presupuesto con sesión sin caché y vuelve a cero tras r
   store.recordUsage(r, r.agents[1], { input: 9000, output: 1000 });
   await store.reset(r.id);
   store.recordUsage(r, r.agents[1], { input: 200, cached: 900000, output: 50 });
-  const context = { room: r, el, num: n => Number(n) || 0, tok: String, h() {}, drawStats() {}, drawCycle() {}, drawUsageTip() {} };
+  const context = { room: r, el, num: n => Number(n) || 0, tok: String, fmtN: String, exactFmt: { format: String }, tipLi: () => ({ dataset: {} }), numBtn() {}, redrawTipList() {}, usageCycle: null, h() {}, drawStats() {}, drawCycle() {}, drawUsageTip() {} };
   runInNewContext(draw + '\ndrawUsage();', context);
   assert.equal(el('usage-pct').textContent, '25 %');
   assert.equal(el('usage-arc').style.width, '25.0%');

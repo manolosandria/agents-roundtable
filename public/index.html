@@ -10,13 +10,14 @@
     <nav id="room-list" class="fold-body"></nav>
     <section id="usage" class="usage" aria-label="Consumo de tokens de la sala" hidden>
       <div id="usage-tip" class="usage-tip" popover="manual" role="tooltip"></div>
+      <div id="row-tip" class="usage-tip" popover="manual" role="tooltip"></div>
       <div class="section-head fold-head" data-fold-head="usage"><button type="button" class="fold-btn" id="usage-fold" aria-controls="usage-body" aria-describedby="usage-tip"><span class="chev" aria-hidden="true"></span><span class="eyebrow">TOKENS</span><span id="usage-warn" class="warn-dot" hidden role="img" aria-label="Algún agente tiene consumo anómalo"></span></button><span class="info"><button type="button" class="info-btn" aria-label="Qué significan estas cifras" aria-expanded="false">i</button><span class="info-text" role="note">Sesión: lo gastado desde el último reinicio del historial. Coste: a precio de API, como referencia (con suscripción no es una factura). Entrada/llamada: media de contexto enviado por llamada; si se mantiene estable, la sala está sana. La caché se cuenta aparte porque cuesta mucho menos.</span></span></div>
       <button type="button" id="u-cycle" class="u-cycle" aria-label="Pulsa para cambiar de valor"><b id="u-cycle-val">—</b><small id="u-cycle-lbl">sesión</small></button>
       <div id="usage-body" class="fold-body">
         <div class="stats" id="u-stats">
-          <button type="button" class="stat"><b id="u-session">—</b><small>sesión</small></button>
-          <button type="button" class="stat"><b id="u-cost">—</b><small>coste</small></button>
-          <button type="button" class="stat"><b id="u-avg">—</b><small>entrada/llamada</small></button>
+          <button type="button" class="stat" data-num="1"><b id="u-session">—</b><small>sesión</small></button>
+          <button type="button" class="stat" data-num="1"><b id="u-cost">—</b><small>coste</small></button>
+          <button type="button" class="stat" data-num="1"><b id="u-avg">—</b><small>entrada/llamada</small></button>
         </div>
       </div>
       <div id="u-budget" class="budget" hidden><i class="bar"><b id="usage-arc"></b></i><span id="usage-pct"></span></div>
