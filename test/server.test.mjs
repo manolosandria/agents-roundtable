@@ -433,12 +433,109 @@ test('API de consumo monitorea salas sin exponer sus mensajes ni generar llamada
   assert.equal(main.last.input, 30);
   assert.equal(main.session.output, 7);
   assert.equal(main.costUsd, 0.01);
+  assert.equal(main.session.costUsd, 0.01);
   assert.equal(work.running, true);
   assert.equal(work.averageInput, null);
   assert.equal(work.costUsd, null);
+  assert.equal(work.session.costUsd, null);
   assert.equal(work.last, null);
   assert.ok(!JSON.stringify(data).includes('texto privado'));
   store.runs.clear();
+});
+
+test('API de consumo separa el coste de sesión del acumulado, incluido cero', async t => {
+  const archiveDir = await mkdtemp(join(tmpdir(), 'mesa-session-cost-'));
+  t.after(() => rm(archiveDir, { recursive: true, force: true }));
+  const { store, call } = await serve(t, { archiveDir }), r = store.createRoom({});
+  store.recordUsage(r, r.agents[0], { input: 1, costUsd: 0.25 });
+  await store.reset(r.id);
+  let data = (await (await call('GET', '/api/usage')).json()).rooms[0];
+  assert.equal(data.costUsd, 0.25);
+  assert.equal(data.session.costUsd, null);
+  store.recordUsage(r, r.agents[0], { input: 2, costUsd: 0 });
+  data = (await (await call('GET', '/api/usage')).json()).rooms[0];
+  assert.equal(data.session.costUsd, 0);
+  assert.equal(data.costUsd, 0.25);
+});
+
+test('rechazar una aprobación no crea reglas denied ni cambia las reglas manuales', async () => {
+  for (const by of ['Persona', 'Orquestador']) {
+    const store = new Store(null), r = store.createRoom({}), agent = r.agents[1];
+    await store.updateRules(r.id, { rules: [{ rule: 'Bash(npm test:*)', decision: 'denied', agentId: agent.id }] });
+    const before = structuredClone(store.rules(r));
+    for (const request of ['Bash(npm run build:*)', 'Bash(npm test:*)']) {
+      const entry = store.addLog(r, { request, agentId: agent.id, status: 'pending' });
+      store.decide(r, entry, false, by);
+      assert.equal(entry.status, 'denied');
+      assert.deepEqual(entry.grantedRules, []);
+      assert.deepEqual(store.rules(r), before);
+      assert.deepEqual(r.allow, []);
+    }
+  }
+});
+
+test('rechazo repetido se reutiliza solo en la misma ronda, también tras decidir la Persona', async () => {
+  const store = new Store(null), r = store.createRoom({}), agent = r.agents[1];
+  const run = { controller: new AbortController(), queue: [], turns: 0, repeats: 0 };
+  const request = 'Bash(npm install:*)';
+  assert.equal(await store.requestApproval(r, run, agent, request), 'wait');
+  const entry = r.log.at(-1);
+  let continuedRound;
+  store.kick = (_, mode, queue, roundId) => { continuedRound = roundId; };
+  store.decideByPerson(r.id, entry.id, { approve: false });
+  assert.equal(continuedRound, run.roundId);
+  assert.equal(await store.requestApproval(r, { ...run, roundId: continuedRound }, agent, request), 'continue');
+  assert.equal(r.log.at(-1).reason, 'Repetida');
+  const next = { controller: new AbortController(), queue: [], turns: 0 };
+  assert.equal(await store.requestApproval(r, next, agent, request), 'wait');
+  assert.notEqual(next.roundId, run.roundId);
+  assert.equal(r.log.at(-1).status, 'pending');
+});
+
+test('aprobación guardada y repetida no vale para otro agente', async () => {
+  const store = new Store(null, { real: true }), r = store.createRoom({});
+  store.defaultWorkspace = process.cwd();
+  const [orch, first, second] = r.agents;
+  const request = 'Bash(npm run build:*)';
+  const run = { controller: new AbortController(), queue: [], turns: 0, repeats: 0 };
+  store.reply = async () => 'ESCALAR Decide la Persona';
+  assert.equal(await store.requestApproval(r, run, first, request), 'wait');
+  store.decide(r, r.log.at(-1), true, 'Persona');
+  assert.equal(await store.requestApproval(r, run, first, request), 'continue');
+  assert.equal(r.log.at(-1).reason, 'Repetida');
+  assert.equal(await store.requestApproval(r, run, second, request), 'wait');
+  assert.equal(r.log.at(-1).status, 'pending');
+  const calls = [];
+  store.callCLI = async (a, options) => { calls.push(options); return '[PASO]'; };
+  delete store.reply;
+  for (const agent of [first, second, orch]) await store.reply(r, agent, 'turno', new AbortController().signal);
+  assert.ok(calls[0].allow.includes(request));
+  assert.ok(!calls[1].allow.includes(request));
+  assert.ok(!calls[2].allow.includes(request));
+});
+
+test('PATCH allow conserva auditoría, ámbito y rechazos manuales; solo atribuye reglas nuevas', async t => {
+  const { store, call } = await serve(t), r = store.createRoom({});
+  const rule = 'Bash(npm test:*)', added = 'Bash(node --check:*)';
+  const scoped = { rule, decision: 'approved', agentId: r.agents[1].id, role: 'member', decidedBy: 'Orquestador', decidedAt: 123 };
+  const denied = { rule: 'Bash(npm install:*)', decision: 'denied', agentId: r.agents[2].id, role: null, decidedBy: 'Persona', decidedAt: 456 };
+  r.allow = [rule, 'Bash(node --test:*)'];
+  r.ruleMetadata = [scoped, denied];
+  const path = `/api/rooms/${r.id}`;
+  assert.equal((await call('PATCH', path, { allow: [...r.allow, added] })).status, 200);
+  assert.deepEqual(r.ruleMetadata.find(x => x.rule === rule), scoped);
+  assert.deepEqual(r.ruleMetadata.find(x => x.rule === denied.rule), denied);
+  assert.equal(r.ruleMetadata.find(x => x.rule === 'Bash(node --test:*)').decidedBy, null);
+  const fresh = r.ruleMetadata.find(x => x.rule === added);
+  assert.equal(fresh.decidedBy, 'Persona');
+  assert.equal(typeof fresh.decidedAt, 'number');
+  assert.equal(fresh.agentId, null);
+  assert.equal(fresh.role, null);
+  const before = structuredClone(r.ruleMetadata);
+  await call('PATCH', path, { allow: [...r.allow] });
+  assert.deepEqual(r.ruleMetadata, before);
+  await call('PATCH', path, { allow: [added] });
+  assert.deepEqual(r.ruleMetadata, [denied, fresh]);
 });
 
 test('API de reglas valida antes de guardar, conserva auditoría y aplica ámbito y rechazos a Claude', async t => {

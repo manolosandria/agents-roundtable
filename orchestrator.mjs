@@ -240,8 +240,9 @@ export class Store {
     if ('profile' in input) { const p = String(input.profile ?? '').trim().toLowerCase(); if (p && !PROFILE.test(p)) throw fail(400, 'Perfil inválido (a-z, 0-9, _ o -).'); r.profile = p; }
     if ('allow' in input) {
       if (!Array.isArray(input.allow) || input.allow.length > 50 || !input.allow.every(x => typeof x === 'string' && RULE.test(x))) throw fail(400, 'Reglas permitidas inválidas.');
+      const previous = this.rules(r).rules;
       r.allow = [...new Set(input.allow)];
-      r.ruleMetadata = [...(r.ruleMetadata || []).filter(x => x.decision === 'denied' && !r.allow.includes(x.rule)), ...r.allow.map(rule => ({ rule, decision: 'approved', agentId: null, role: null, decidedBy: 'Persona', decidedAt: Date.now() }))];
+      r.ruleMetadata = [...previous.filter(x => x.decision === 'denied' || r.allow.includes(x.rule)), ...r.allow.filter(rule => !previous.some(x => x.rule === rule && x.decision === 'approved')).map(rule => ({ rule, decision: 'approved', agentId: null, role: null, decidedBy: 'Persona', decidedAt: Date.now() }))];
     }
     if ('sensitive' in input) {
       if (!Array.isArray(input.sensitive) || input.sensitive.length > 40) throw fail(400, 'Lista sensible inválida.');
@@ -274,7 +275,7 @@ export class Store {
       const usage = r.usage, calls = usage.calls || [];
       const count = Object.values(usage.byAgent).reduce((sum, a) => sum + a.turns, 0);
       const last = Object.entries(usage.byAgent).map(([agentId, a]) => a.last && ({ ...a.last, agentId, agent: a.name })).filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
-      return { id: r.id, name: r.name, running: this.runs.has(r.id) || this.maintenance.has(r.id), session: usage.session, total: usage.total, budget: usage.budget, last,
+      return { id: r.id, name: r.name, running: this.runs.has(r.id) || this.maintenance.has(r.id), session: { ...usage.session, costUsd: usage.session.costUsd ?? null }, total: usage.total, budget: usage.budget, last,
         calls: count, averageInput: count ? Math.round((usage.total.input + usage.total.cached) / count) : null,
         recentAverageInput: calls.length ? Math.round(calls.reduce((n, c) => n + c.input + c.cached, 0) / calls.length) : null,
         costUsd: usage.total.costUsd ?? null };
@@ -430,19 +431,19 @@ export class Store {
     this.kick(r, mode, this.initialQueue(r, msg.text, mode));
     return msg;
   }
-  kick(r, mode, queue) {
+  kick(r, mode, queue, roundId = randomUUID()) {
     if (this.maintenance.has(r.id)) throw fail(409, 'Se está procesando el historial.');
     const active = r.agents.filter(a => a.active);
     if (!active.length) { this.push(r, { role: 'system', text: 'No hay agentes activos en esta sala.' }); return; }
     const run = this.runs.get(r.id);
-    if (run) { run.reset(mode, queue); return; }   // se incorpora al debate en curso
-    this.start(r, mode, queue);
+    if (run) { run.reset(mode, queue, roundId); return; }   // se incorpora al debate en curso
+    this.start(r, mode, queue, roundId);
   }
   stop(roomId) { const run = this.runs.get(roomId); if (run) { run.stopReason = 'Detenido por ti.'; run.controller.abort(); } }
 
-  start(r, mode, queue) {
-    const run = { controller: new AbortController(), status: null, stopReason: null, queue, turns: 0, passes: 0, repeats: 0, mode, spoke: new Set(),
-      reset(md, q) { this.turns = 0; this.passes = 0; this.mode = md; this.spoke.clear(); this.queue = q; } };
+  start(r, mode, queue, roundId = randomUUID()) {
+    const run = { roundId, controller: new AbortController(), status: null, stopReason: null, queue, turns: 0, passes: 0, repeats: 0, mode, spoke: new Set(),
+      reset(md, q, id) { this.roundId = id; this.turns = 0; this.passes = 0; this.mode = md; this.spoke.clear(); this.queue = q; } };
     this.runs.set(r.id, run);
     this.emit(r.id, { type: 'status', running: true, status: 'Empezando…' });
     this.loop(r, run).catch(e => this.push(r, { role: 'system', text: 'Error del orquestador: ' + e.message }))
@@ -644,19 +645,20 @@ export class Store {
     }
     const sensitive = sensitiveMatches(r.sensitive, request);
     const orch = r.agents.find(a => a.active && a.role === 'orchestrator' && a.id !== agent.id);
-    // Misma solicitud ya decidida en la última hora: no volver a preguntar (evita bucles de "¿me dejas?").
+    // Rechazos solo en esta ronda; aprobaciones del mismo agente durante una hora.
+    run.roundId ||= randomUUID();
     const temporary = leadingRules(request).some(isHardDeniedRule);
-    const prior = r.log.findLast(l => l.request === request && l.status !== 'pending' && (l.status === 'denied' || !temporary) && Date.now() - (l.decidedAt || 0) < 3600000);
+    const prior = r.log.findLast(l => l.agentId === agent.id && l.request === request && (l.status === 'denied' ? l.roundId === run.roundId : l.status === 'approved' && !temporary && Date.now() - (l.decidedAt || 0) < 3600000));
     if (prior) {
       const ok = prior.status === 'approved';
-      this.addLog(r, { agentId: agent.id, agentName: agent.name, request, sensitive, status: prior.status, decidedBy: prior.decidedBy + ' (previa)', decidedAt: Date.now(), reason: 'Repetida' });
+      this.addLog(r, { roundId: run.roundId, agentId: agent.id, agentName: agent.name, request, sensitive, status: prior.status, decidedBy: prior.decidedBy + ' (previa)', decidedAt: Date.now(), reason: 'Repetida' });
       this.push(r, { role: 'system', kind: 'approval', text: 'Ya ' + (ok ? 'aprobado' : 'rechazado') + ' por ' + prior.decidedBy + ': «' + request + '».' + (ok ? ' Procede sin volver a pedirlo.' : ' No insistas.') });
       if (!ok) return 'continue';
       run.queue.unshift(agent.id);
       if (++run.repeats > 2) { this.push(r, { role: 'system', text: 'Fin: ' + agent.name + ' repite la misma solicitud.' }); return 'wait'; }
       return 'continue';
     }
-    const entry = this.addLog(r, { agentId: agent.id, agentName: agent.name, request, sensitive, status: 'pending', decidedBy: null, reason: '', task });
+    const entry = this.addLog(r, { roundId: run.roundId, agentId: agent.id, agentName: agent.name, request, sensitive, status: 'pending', decidedBy: null, reason: '', task });
     const toPerson = why => {
       entry.reason = why; this.changed(r);
       this.push(r, { role: 'system', kind: 'approval', approvalId: entry.id, text: agent.name + ' pide aprobación: «' + request + '». ' + why + ' Decide en el panel de aprobaciones.' });
@@ -696,12 +698,12 @@ export class Store {
     entry.grantedRules = [];
     entry.turnRules = [];
     r.ruleMetadata ||= [];
-    for (const rule of leadingRules(entry.request)) {
+    for (const rule of approve ? leadingRules(entry.request) : []) {
       // Los permisos temporales permanecen únicamente en la bitácora de aprobación.
       if (isHardDeniedRule(rule)) continue;
       if (r.allow.includes(rule) && !r.ruleMetadata.some(x => x.rule === rule)) r.ruleMetadata.push({ rule, decision: 'approved', agentId: null, role: null, decidedBy: null, decidedAt: null });
       r.ruleMetadata = r.ruleMetadata.filter(x => !(x.rule === rule && x.agentId === entry.agentId));
-      r.ruleMetadata.push({ rule, decision: approve ? 'approved' : 'denied', agentId: entry.agentId || null, role: null, decidedBy: by, decidedAt: entry.decidedAt });
+      r.ruleMetadata.push({ rule, decision: 'approved', agentId: entry.agentId || null, role: null, decidedBy: by, decidedAt: entry.decidedAt });
     }
     if (approve && by === 'Persona' && /^salir a internet[.!]?$/i.test(entry.request.trim())) r.network = true;
     if (approve) for (const rule of leadingRules(entry.request)) {
@@ -723,7 +725,7 @@ export class Store {
     this.push(r, { role: 'human', name: 'Tú', text: (entry.status === 'approved' ? 'Aprobado' : 'Rechazado') + ': «' + entry.request + '».' + (entry.grantedRules.length ? ' Reglas añadidas: ' + entry.grantedRules.join(', ') + '.' : '') + (note ? ' ' + note : '') });
     const a = r.agents.find(x => x.id === entry.agentId && x.active);
     const orch = entry.task && r.agents.find(x => x.active && x.role === 'orchestrator');
-    this.kick(r, 'discuss', [...(orch ? [orch.id] : []), ...(entry.invokedAgentId ? [entry.invokedAgentId] : []), ...(a ? [a.id] : [])]);
+    this.kick(r, 'discuss', [...(orch ? [orch.id] : []), ...(entry.invokedAgentId ? [entry.invokedAgentId] : []), ...(a ? [a.id] : [])], entry.roundId);
     return entry;
   }
 

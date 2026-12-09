@@ -16,6 +16,10 @@ document.addEventListener('click', e => {
   for (const o of document.querySelectorAll('.info.open')) if (!b || o !== b.parentElement) { o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false'); }
   if (b) { const open = b.parentElement.classList.toggle('open'); b.setAttribute('aria-expanded', open); }
 });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  for (const o of document.querySelectorAll('.info.open')) { o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false'); }
+});
 // Modales: se cierran con [data-close] o con clic en el fondo.
 for (const d of document.querySelectorAll('dialog.modal')) {
   d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
@@ -608,11 +612,13 @@ async function drawAllUsage() {
   el('all-usage').hidden = rs.length < 2; // con una sola sala ya está el bloque «Tokens»
   el('all-usage-list').replaceChildren(...rs.sort((a, b) => b.running - a.running).map(r => {
     const sess = r.session && typeof r.session === 'object' ? num(r.session.input) + num(r.session.output) : 0;
-    return h('li', { className: r.running ? 'live' : '', title: `Entrada media ${r.averageInput ? tok(r.averageInput) : '—'} por llamada` },
+    const avg = r.recentAverageInput || r.averageInput, cost = r.session?.costUsd;
+    return h('li', { className: r.running ? 'live' : '', title: `Entrada media reciente ${avg ? tok(avg) : '—'} por llamada` },
       h('span', { textContent: (r.running ? '● ' : '') + r.name }),
-      h('b', { textContent: `${tok(sess)}${r.costUsd ? ' · $' + r.costUsd.toFixed(2) : ''}${r.averageInput ? ' · ⌀' + tok(r.averageInput) : ''}` }));
+      h('b', { textContent: `${tok(sess)}${cost ? ' · $' + cost.toFixed(2) : ''}${avg ? ' · ⌀' + tok(avg) : ''}` }));
   }));
 }
+drawAllUsage();
 setInterval(drawAllUsage, 5e3);
 
 // --- arranque --------------------------------------------------------------
