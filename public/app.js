@@ -18,19 +18,31 @@ function showInfo(o) {
   const b = o.firstElementChild, t = infoTip(o); if (!t) return;
   if (!t.hasAttribute('popover')) t.setAttribute('popover', 'manual');
   if (!t.matches(':popover-open')) t.showPopover();
+  placeTip(b, t, 'right');
+  b.setAttribute('aria-expanded', 'true');
+}
+// Coloca un globo junto a su ancla sin salirse de la ventana: debajo si cabe, si no arriba.
+function placeTip(b, t, align) {
   const r = b.getBoundingClientRect(), w = t.offsetWidth, hgt = t.offsetHeight, m = 8;
-  let left = r.right - w; // por defecto alineado al borde derecho del (i); si no cabe, se desplaza
+  let left = align === 'right' ? r.right - w : r.left; // (i): borde derecho; título: borde izquierdo
   left = Math.max(m, Math.min(left, innerWidth - w - m));
   let top = r.bottom + 6;
-  if (top + hgt > innerHeight - m) top = Math.max(m, r.top - hgt - 6); // no cabe debajo: arriba
+  if (top + hgt > innerHeight - m) top = Math.max(m, r.top - hgt - 6);
   t.style.left = left + 'px'; t.style.top = top + 'px';
-  b.setAttribute('aria-expanded', 'true');
 }
 function hideInfo(o) {
   const t = infoTip(o); if (t?.matches(':popover-open')) t.hidePopover();
   o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false');
 }
-const hideAllInfo = except => { for (const o of document.querySelectorAll('.info')) if (o !== except) hideInfo(o); };
+// Resumen de sesión: globo propio sobre el título TOKENS (hover/foco). Nunca a la vez que un (i).
+function showUsageTip() {
+  const t = el('usage-tip'); if (!t.firstChild || el('usage').hidden) return;
+  hideAllInfo(null, true);
+  if (!t.matches(':popover-open')) t.showPopover();
+  placeTip(el('usage-fold'), t, 'left');
+}
+const hideUsageTip = () => { const t = el('usage-tip'); if (t.matches(':popover-open')) t.hidePopover(); };
+const hideAllInfo = (except, keepUsageTip) => { for (const o of document.querySelectorAll('.info')) if (o !== except) hideInfo(o); if (!keepUsageTip) hideUsageTip(); };
 let infoTimer = 0;
 document.addEventListener('mouseover', e => { const o = e.target.closest?.('.info'); if (!o) return; clearTimeout(infoTimer); hideAllInfo(o); showInfo(o); });
 document.addEventListener('mouseout', e => {
@@ -42,13 +54,22 @@ document.addEventListener('focusout', e => { const o = e.target.closest?.('.info
 document.addEventListener('click', e => {
   const b = e.target.closest?.('.info-btn'), o = b?.parentElement;
   const wasOpen = o?.classList.contains('open');
-  hideAllInfo();
+  const onFold = !!e.target.closest?.('#usage-fold'); // plegar/desplegar Tokens no cierra su globo: solo lo recoloca
+  hideAllInfo(null, onFold);
+  if (onFold && el('usage-tip').matches(':popover-open')) showUsageTip();
   if (o && !wasOpen) { o.classList.add('open'); showInfo(o); }
 });
+{
+  const f = el('usage-fold'); let tipTimer = 0;
+  f.addEventListener('mouseenter', () => { clearTimeout(tipTimer); showUsageTip(); });
+  f.addEventListener('mouseleave', () => { tipTimer = setTimeout(() => { if (!f.matches(':focus-visible')) hideUsageTip(); }, 120); });
+  f.addEventListener('focus', () => { if (f.matches(':focus-visible')) showUsageTip(); });
+  f.addEventListener('blur', hideUsageTip);
+}
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideAllInfo(); });
 addEventListener('resize', () => hideAllInfo());
 // Solo cierra los (i) que están dentro de lo que se desplaza: el autoscroll del chat no debe cerrarlos.
-addEventListener('scroll', e => { for (const o of document.querySelectorAll('.info')) if (e.target.contains?.(o)) hideInfo(o); }, true);
+addEventListener('scroll', e => { for (const o of document.querySelectorAll('.info')) if (e.target.contains?.(o)) hideInfo(o); if (e.target.contains?.(el('usage-fold'))) hideUsageTip(); }, true);
 // Modales: se cierran con [data-close] o con clic en el fondo; al cerrarse no dejan globos (i) flotando.
 for (const d of document.querySelectorAll('dialog.modal')) {
   d.addEventListener('close', () => { for (const o of d.querySelectorAll('.info')) hideInfo(o); });
@@ -156,9 +177,40 @@ function onEvent(ev) {
 // --- consumo de tokens -----------------------------------------------------
 const tok = n => new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 const num = v => (Number.isFinite(v) && v > 0 ? v : 0);
+const exactFmt = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 0 });
+let usageExact = lsGet('mesa-usage-exact', '0') === '1';
+// Iconos del globo de resumen: constantes fijas (sin datos del usuario), por eso se pueden insertar como HTML.
+const UT_ICONS = {
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  down: '<path d="M12 4v14M6 12l6 6 6-6"/>',
+  cache: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
+  up: '<path d="M12 20V6M6 12l6-6 6 6"/>',
+  coin: '<circle cx="12" cy="12" r="9"/><path d="M14.5 9.2c-.5-.8-1.4-1.2-2.5-1.2-1.4 0-2.5.7-2.5 1.800 0 2.600 5 1.200 5 3.800 0 1.100-1.100 1.900-2.500 1.900-1.200 0-2.200-.5-2.700-1.400M12 6.500V8M12 16v1.500"/>'
+};
+const utIcon = k => { const s = h('span', { className: 'ut-ico ' + k }); s.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${UT_ICONS[k]}</svg>`; return s; };
+const utRow = (k, label, value) => h('div', { className: 'ut-row' }, utIcon(k), h('span', { className: 'ut-lbl', textContent: label }), h('b', { textContent: value }));
+function drawUsageTip(s, since, total, cost) {
+  const t = el('usage-tip'), money = v => '$' + v.toFixed(2);
+  const rows = (x, c) => [utRow('down', 'Entrada', exactFmt.format(num(x.input))), utRow('cache', 'Caché', exactFmt.format(num(x.cached))), utRow('up', 'Salida', exactFmt.format(num(x.output))), ...(c ? [utRow('coin', 'Coste', money(c))] : [])];
+  const blocks = [];
+  if (s) blocks.push(h('section', { className: 'ut-block' }, h('div', { className: 'ut-h' }, utIcon('clock'), h('span', { textContent: 'Sesión' }), ...(since ? [h('small', { textContent: 'desde ' + since })] : [])), ...rows(s, num(s.costUsd))));
+  blocks.push(h('section', { className: 'ut-block' }, h('div', { className: 'ut-h' }, h('span', { textContent: 'Sala' })), ...rows(total, cost)));
+  t.replaceChildren(...blocks);
+}
+function drawStats() {
+  const u = usageStats; if (!u) return;
+  const f = n => usageExact ? exactFmt.format(Math.round(n)) : tok(n);
+  el('u-session').textContent = f(u.sUsed);
+  el('u-cost').textContent = u.sCost ? '$' + u.sCost.toFixed(usageExact ? 4 : 2) : '—';
+  el('u-avg').textContent = u.avg ? f(u.avg) : '—';
+  el('u-stats').classList.toggle('exact', usageExact);
+  for (const b of el('u-stats').children) b.setAttribute('aria-pressed', usageExact);
+}
+let usageStats = null;
+el('u-stats').addEventListener('click', e => { if (!e.target.closest('.stat')) return; usageExact = !usageExact; lsSet('mesa-usage-exact', usageExact ? '1' : '0'); drawStats(); });
 function drawUsage() {
   const u = room?.usage, box = el('usage');
-  if (!u?.total) { box.hidden = true; return; }
+  if (!u?.total) { box.hidden = true; hideUsageTip(); return; }
   box.hidden = false;
   const used = num(u.total.input) + num(u.total.output); // la caché va aparte: cuesta mucho menos
   const budget = num(u.budget); // sin presupuesto: no hay porcentaje
@@ -167,9 +219,7 @@ function drawUsage() {
   const sUsed = s ? num(s.input) + num(s.output) : used, sCost = s ? num(s.costUsd) : cost;
   const calls = Array.isArray(u.calls) ? u.calls.filter(c => c && num(c.input) + num(c.cached) > 0) : [];
   const avg = calls.length ? calls.reduce((a, c) => a + num(c.input) + num(c.cached), 0) / calls.length : 0;
-  el('u-session').textContent = tok(sUsed);
-  el('u-cost').textContent = sCost ? '$' + sCost.toFixed(2) : '—';
-  el('u-avg').textContent = avg ? tok(avg) : '—';
+  usageStats = { sUsed, sCost, avg }; drawStats();
   usageCycle = { session: [tok(sUsed), 'sesión'], cost: [sCost ? '$' + sCost.toFixed(2) : '—', 'coste'], avg: [avg ? tok(avg) : '—', 'entrada/llamada'] };
   drawCycle();
   const pct = budget ? used / budget * 100 : 0;
@@ -179,8 +229,8 @@ function drawUsage() {
   el('usage-pct').textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + ' %';
   const since = s?.since != null && !Number.isNaN(new Date(s.since).getTime()) ? new Date(s.since).toLocaleString('es-MX') : '';
   el('usage-sum').textContent = `sala ${tok(used)}` + (budget ? ` de ${tok(budget)}` : '') + (num(u.total.cached) ? ` · caché ${tok(u.total.cached)}` : '') + (cost ? ` · $${cost.toFixed(2)}` : '');
-  box.title = (s ? `Sesión${since ? ' desde ' + since : ''}: entrada ${num(s.input)} · caché ${num(s.cached)} · salida ${num(s.output)}\nSala: ` : '')
-    + `Entrada ${num(u.total.input)} · caché ${num(u.total.cached)} · salida ${num(u.total.output)}`;
+  drawUsageTip(s, since, u.total, cost);
+  if (el('usage-tip').matches(':popover-open')) showUsageTip(); // si está abierto, se refresca en su sitio
   const list = el('usage-agents'); list.replaceChildren();
   const entries = Object.entries(u.byAgent || {}).filter(([, e]) => e && typeof e === 'object')
     .sort(([, a], [, b]) => (num(b.input) + num(b.output)) - (num(a.input) + num(a.output)));
