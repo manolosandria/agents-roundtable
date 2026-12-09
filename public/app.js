@@ -24,6 +24,15 @@ document.addEventListener('keydown', e => {
 for (const d of document.querySelectorAll('dialog.modal')) {
   d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
 }
+// Confirmación propia (sustituye a confirm): devuelve true si se pulsa el botón principal.
+const askConfirm = (text, { title = '¿Seguro?', ok = 'Aceptar' } = {}) => new Promise(resolve => {
+  const d = el('modal-confirm');
+  el('mc-title').textContent = title; el('mc-text').textContent = text; el('mc-ok').textContent = ok;
+  d.returnValue = '';
+  d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
+  d.showModal();
+  el('mc-cancel').focus();
+});
 el('rooms-toggle').onclick = () => {
   const open = el('room-list').parentElement.classList.toggle('open');
   el('rooms-toggle').setAttribute('aria-expanded', open); el('rooms-toggle').textContent = open ? 'Salas ▴' : 'Salas ▾';
@@ -180,7 +189,7 @@ function drawAgents() {
     const orch = h('button', { type: 'button', className: 'mini', textContent: a.role === 'orchestrator' ? 'Quitar ★' : '★', title: 'Orquestador' });
     orch.onclick = guard(() => api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, { role: a.role === 'orchestrator' ? 'member' : 'orchestrator' }));
     const del = h('button', { type: 'button', className: 'mini', textContent: '✕', title: 'Quitar de la sala' });
-    del.onclick = guard(async () => { if (confirm('¿Quitar a ' + a.name + ' de la sala?')) await api('DELETE', `/api/rooms/${room.id}/agents/${a.id}`); });
+    del.onclick = guard(async () => { if (await askConfirm('Dejará de participar en la sala.', { title: '¿Quitar a ' + a.name + '?', ok: 'Quitar' })) await api('DELETE', `/api/rooms/${room.id}/agents/${a.id}`); });
     chip.dataset.id = a.id;
     chip.append(h('span', { className: 'chip-actions' }, toggle, edit, orch, del));
     box.append(chip);
@@ -492,13 +501,13 @@ el('compact-history').onclick = guard(async () => {
 });
 el('reset-history').onclick = guard(async () => {
   const keepSummary = el('keep-summary').checked;
-  if (!confirm('¿Reiniciar el historial de «' + room.name + '»? Se guarda una copia en data/archive y el chat queda vacío' + (keepSummary ? ', conservando el resumen.' : ' y sin resumen.'))) return;
+  if (!await askConfirm('Se guarda una copia en data/archive y el chat queda vacío' + (keepSummary ? ', conservando el resumen.' : ' y sin resumen.'), { title: '¿Reiniciar «' + room.name + '»?', ok: 'Reiniciar' })) return;
   await api('POST', `/api/rooms/${room.id}/reset`, { keepSummary });
   status('Historial reiniciado.');
   await reloadRoom();
 });
 el('delete-room').onclick = guard(async () => {
-  if (!confirm('¿Borrar la sala «' + room.name + '» y todo su historial? No se puede deshacer.')) return;
+  if (!await askConfirm('Se borra la sala y todo su historial. No se puede deshacer.', { title: '¿Borrar «' + room.name + '»?', ok: 'Borrar' })) return;
   await api('DELETE', '/api/rooms/' + room.id); room = null;
   el('room').hidden = true; el('side').hidden = true; await loadRooms();
   if (rooms[0]) openRoom(rooms[0].id);
@@ -591,7 +600,7 @@ el('r-add-allow').onclick = () => { rulesDraft.rules.push({ rule: '', decision: 
 el('r-add-sens').onclick = () => { rulesDraft.sensitive.push({ label: '', pattern: '' }); drawRules(); };
 el('r-clean-legacy').onclick = async () => {
   const n = rulesDraft.rules.filter(r => r.decision === 'denied' && !r.source).length;
-  if (!confirm(`Se quitarán ${n} rechazo(s) antiguo(s) de origen desconocido. Los rechazos añadidos desde la tabla se conservan. Los cambios sin guardar en la tabla se descartan. ¿Continuar?`)) return;
+  if (!await askConfirm(`Se quitarán ${n} rechazo(s) antiguo(s) de origen desconocido. Los rechazos añadidos desde la tabla se conservan. Los cambios sin guardar en la tabla se descartan.`, { title: 'Quitar rechazos antiguos', ok: 'Quitar' })) return;
   try {
     const d = await api('DELETE', `/api/rooms/${room.id}/rules/denied-legacy`);
     await loadRules(); drawRules(); status(`Rechazos antiguos quitados: ${d?.removed ?? 0}.`);

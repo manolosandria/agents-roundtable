@@ -137,6 +137,14 @@
   </form>
 </dialog>
 
+<dialog id="modal-confirm" class="modal confirm" aria-labelledby="mc-title" aria-describedby="mc-text">
+  <form method="dialog" class="stack">
+    <h2 id="mc-title">¿Seguro?</h2>
+    <p id="mc-text" class="mc-text"></p>
+    <div class="row end"><button type="button" id="mc-cancel" data-close>Cancelar</button><button id="mc-ok" class="primary" value="ok">Aceptar</button></div>
+  </form>
+</dialog>
+
 <dialog id="modal-history" class="modal wide" aria-labelledby="mh-title">
   <div class="stack">
     <div class="section-head"><h2 id="mh-title">Historial</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar">✕</button></div>
