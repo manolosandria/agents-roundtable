@@ -957,6 +957,25 @@ async function drawHistory() {
     h('span', { className: 'tag', textContent: HTYPE[e.type] || e.type }), h('b', { textContent: e.agent }),
     h('p', { textContent: t.length > 400 ? t.slice(0, 400) + '…' : t })); }) : [h('p', { className: 'caption none', textContent: 'Nada coincide.' })]));
 }
+// Reinicio del servidor: pide confirmación, espera el 202 y sondea /api/health hasta 20 s antes de recargar.
+el('restart-btn').onclick = async () => {
+  const btn = el('restart-btn'), status = el('run-status');
+  if (btn.disabled || !confirm('¿Reiniciar el servidor para aplicar los cambios? La página se recargará sola.')) return;
+  let log = 'data/server.log';
+  btn.disabled = true;
+  try { log = (await api('POST', '/api/restart', {})).log || log; }
+  catch (e) { btn.disabled = false; alert('No se pudo reiniciar: ' + e.message); return; }
+  status.textContent = 'Reiniciando…';
+  source?.close(); globalSource?.close();
+  const until = Date.now() + 20000;
+  await new Promise(r => setTimeout(r, 800)); // da tiempo a que el proceso viejo suelte el puerto
+  while (Date.now() < until) {
+    try { if ((await fetch('/api/health', { cache: 'no-store' })).ok) return location.reload(); } catch {}
+    await new Promise(r => setTimeout(r, 500));
+  }
+  btn.disabled = false; status.textContent = '';
+  alert('El servidor no respondió en 20 s. Revisa el registro: ' + log);
+};
 el('history-btn').onclick = () => { fillHistoryAgents(); drawHistory(); el('modal-history').showModal(); el('h-search').focus(); };
 el('h-search').oninput = () => { clearTimeout(histTimer); histTimer = setTimeout(drawHistory, 250); };
 for (const id of ['h-type', 'h-agent']) el(id).onchange = drawHistory;

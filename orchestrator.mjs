@@ -156,6 +156,7 @@ export class Store {
       const data = JSON.parse(await readFile(this.file, 'utf8'));
       for (const r of data.rooms || []) {
         const room = { ...this.blank(), ...r };
+        if (!room.sessions || typeof room.sessions !== 'object' || Array.isArray(room.sessions)) room.sessions = {};
         // Las aprobaciones antiguas de bloqueos no pueden seguir siendo permanentes.
         room.allow = room.allow.filter(rule => !isHardDeniedRule(rule));
         if (!room.usage?.total || !room.usage?.byAgent) room.usage = blankUsage();
@@ -180,7 +181,7 @@ export class Store {
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
   }
   async flush() { while (this.saving) await this.saving; }
-  blank() { return { usage: blankUsage(), summary: null, workspace: '', extraFolders: [], tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
+  blank() { return { sessions: {}, usage: blankUsage(), summary: null, workspace: '', extraFolders: [], tools: 'write', network: false, maxTurns: 6, profile: '', notify: true, allow: [], sensitive: DEFAULT_SENSITIVE.map(s => ({ ...s })), log: [], agents: [], messages: [], uploads: [] }; }
   room(id) { const r = this.rooms.get(id); if (!r) throw fail(404, 'Sala no encontrada.'); return r; }
   summary(r) { return { id: r.id, name: r.name, agents: r.agents.length, messages: r.messages.length, running: this.runs.has(r.id) || this.maintenance.has(r.id), pending: r.log.filter(l => l.status === 'pending').length, updatedAt: r.updatedAt }; }
   effective(r) { return r.workspace || !this.defaultWorkspace ? r : { ...r, workspace: this.defaultWorkspace }; }
@@ -241,7 +242,7 @@ export class Store {
       if (typeof input.network !== 'boolean') throw fail(400, 'Red debe ser true o false.');
       r.network = input.network;
     }
-    if ('profile' in input) { const p = String(input.profile ?? '').trim().toLowerCase(); if (p && !PROFILE.test(p)) throw fail(400, 'Perfil inválido (a-z, 0-9, _ o -).'); r.profile = p; }
+    if ('profile' in input) { const p = String(input.profile ?? '').trim().toLowerCase(); if (p && !PROFILE.test(p)) throw fail(400, 'Perfil inválido (a-z, 0-9, _ o -).'); if (p !== r.profile) r.sessions = {}; r.profile = p; }
     if ('allow' in input) {
       if (!Array.isArray(input.allow) || input.allow.length > 50 || !input.allow.every(x => typeof x === 'string' && RULE.test(x))) throw fail(400, 'Reglas permitidas inválidas.');
       const previous = this.rules(r).rules;
@@ -269,6 +270,7 @@ export class Store {
     }
     if (folders) r.extraFolders = folders;
     if (orchestrator && orchestrator.engine !== input.orchestratorEngine) {
+      delete r.sessions[orchestrator.id];
       Object.assign(orchestrator, { engine: input.orchestratorEngine, model: input.orchestratorEngine === 'codex' ? this.codex.model || '' : '', effort: input.orchestratorEngine === 'codex' ? this.codex.effort || '' : '' });
     }
     this.changed(r); return r;
@@ -448,12 +450,14 @@ export class Store {
     const r = this.room(roomId), a = r.agents.find(x => x.id === agentId);
     if (!a) throw fail(404, 'Agente no encontrado.');
     const patch = cleanAgent({ ...input, id: a.id }, r, true);
+    if (['engine', 'model', 'effort', 'persona', 'role', 'name'].some(k => k in patch && patch[k] !== a[k])) delete r.sessions[a.id];
     if (patch.role === 'orchestrator') for (const o of r.agents) o.role = 'member';
     Object.assign(a, patch); this.changed(r); return a;
   }
   removeAgent(roomId, agentId) {
     const r = this.room(roomId), i = r.agents.findIndex(x => x.id === agentId);
     if (i < 0) throw fail(404, 'Agente no encontrado.');
+    delete r.sessions[agentId];
     r.agents.splice(i, 1); this.changed(r);
   }
 
@@ -554,7 +558,7 @@ export class Store {
       try {
         await this.prepareHistory(r, run);
         if (signal.aborted) break;
-        text = await this.reply(r, agent, buildPrompt(this.effective(r), agent, id => this.upload(r.id, id)), signal);
+        text = await this.reply(r, agent, buildPrompt(this.effective(r), agent, id => this.upload(r.id, id)), signal, { turn: true });
         if (typeof text !== 'string' || !text.trim()) throw Error('respuesta vacía');
       }
       catch (e) {
@@ -847,6 +851,7 @@ export class Store {
       // margen de 50 %: el modelo no cuenta caracteres con exactitud y rechazar por poco obligaría a pagar otra llamada
       if (typeof text !== 'string' || !text.trim() || text.trim().length > SUMMARY_CHARS * 1.5) throw Error('Resumen vacío o de más de 6000 caracteres.');
       r.summary = { text: text.trim(), upTo: source.at(-1).id, at: Date.now() };
+      r.sessions = {};
       this.push(r, { role: 'system', kind: 'summary', text: '🗜 Historial comprimido (' + source.length + ' mensajes)', summary: { ...r.summary } });
       this.changed(r);
       return { compacted: source.length, summary: r.summary };
@@ -863,6 +868,7 @@ export class Store {
       const archive = join(this.archiveDir, r.id + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID() + '.json');
       await writeFile(archive, JSON.stringify({ roomId: r.id, at: Date.now(), messages: r.messages, summary: r.summary }, null, 2), { flag: 'wx' });
       r.messages = [];
+      r.sessions = {};
       if (!keepSummary) r.summary = null;
       const session = r.usage.session || blankSession();
       r.usage.session = blankSession();
@@ -873,7 +879,7 @@ export class Store {
     });
   }
 
-  async reply(r, agent, prompt, signal, { task = false } = {}) {
+  async reply(r, agent, prompt, signal, { task = false, turn = false } = {}) {
     // Se consume antes de invocar: un fallo o cancelación tampoco deja permisos vivos.
     // Un encargo no usa ni consume permisos temporales: quedan para el siguiente turno normal.
     const grants = task ? [] : r.log.filter(entry => entry.agentId === agent.id && entry.status === 'approved' && entry.turnRules?.length && !entry.rulesConsumedAt);
@@ -906,7 +912,28 @@ export class Store {
       }
       const workspace = this.effective(r).workspace;
       const heavy = workspace && r.tools !== 'none';
-      return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { prompt, workspace, extraFolders: r.extraFolders, tools: r.tools, allow, deny, network: r.network, ...(task ? {} : this.cliAttachments(r)), profile: this.profileDirs(r), signal, task, timeoutMs: heavy ? 600000 : 150000, onProgress });
+      const session = turn && !task;
+      const config = { engine: agent.engine, model: agent.model || '', effort: agent.effort || '', persona: agent.persona || '', role: agent.role, name: agent.name, profile: r.profile || '', workspace,
+        permissions: JSON.stringify([r.tools, r.network, r.extraFolders, allow, deny]) };
+      const previous = r.sessions[agent.id];
+      if (session && previous && (Object.keys(config).some(k => config[k] !== previous[k]) || !r.messages.some(m => m.id === previous.lastMsgId))) {
+        delete r.sessions[agent.id]; this.touch(r);
+      }
+      const sessionId = session ? r.sessions[agent.id]?.id || null : null;
+      const lastMsgId = r.messages.at(-1)?.id || null;
+      const fullPrompt = () => buildPrompt(this.effective(r), agent, id => this.upload(r.id, id));
+      const options = { prompt: sessionId ? buildResumePrompt(this.effective(r), agent, r.sessions[agent.id].lastMsgId, id => this.upload(r.id, id)) : session ? fullPrompt() : prompt,
+        workspace, extraFolders: r.extraFolders, tools: r.tools, allow, deny, network: r.network, ...(task ? {} : this.cliAttachments(r)), profile: this.profileDirs(r), signal, task, session, sessionId, sessionKey: r.id + '-' + agent.id,
+        timeoutMs: heavy ? 600000 : 150000, onProgress,
+        onSessionId: id => { if (session) { r.sessions[agent.id] = { ...config, id, lastMsgId }; this.touch(r); } } };
+      try { return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, options); }
+      catch (e) {
+        if (!sessionId) throw e;
+        delete r.sessions[agent.id]; this.touch(r);
+        if (signal.aborted || e.status === 499 || e.status === 504) throw e;
+        onProgress({ text: '', activity: 'Reiniciando sesión' });
+        return await this.measuredCLI(r, { ...agent, winSandbox: this.codex.winSandbox }, { ...options, prompt: fullPrompt(), sessionId: null });
+      }
     } finally {
       clearTimeout(timer);
       if (run?.draft === draft) run.draft = null;
@@ -958,6 +985,7 @@ export class Store {
     // Admite adaptadores antiguos y simulaciones que aún devuelven solo texto.
     if (typeof result === 'string') return result;
     this.recordUsage(r, agent, result?.usage, options);
+    if (result?.sessionId) options.onSessionId?.(result.sessionId);
     return result?.text;
   }
   async callCLI(agent, options) {
@@ -1047,7 +1075,7 @@ function promptPrefix(r, agent) {
     isOrch ? 'Puedes crear agentes con una directiva por línea, sin comillas externas ni bloques de código: [INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]. Retira con [RETIRAR nombre=Front]. Catálogo: ' + JSON.stringify(CATALOG) + '. Opus, esfuerzo high y más de 3 miembros activos requieren aprobación de la Persona. Los nuevos agentes reciben su rol como tarea.' : '',
     isOrch ? 'Reparte encargos sin historial con una directiva por línea: [ENCARGAR nombre=Codex archivos="engines.mjs,test/" tarea="Revisa permisos y pruebas"]. Solo tú puedes usarlos, nunca contigo mismo. Hasta 3 en paralelo si sus rutas no se solapan; dos encargos Claude comparten perfil y se ejecutan en serie. Sin archivos se ejecutan en serie. Cada encargo consume un turno y después vuelves tú. Incluye toda la información necesaria en la tarea. Los valores entre comillas dobles no admiten comillas dobles internas; usa comillas simples dentro de tarea.' : '',
     'Participantes activos:\n- Persona (humano, decide lo importante)\n' + active.map(desc).join('\n'),
-    'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p) en cada turno, pasándole este historial; no hay memoria fuera de él. ' + envText(r, agent),
+    'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p). Los turnos normales mantienen una sesión propia y reciben solo los mensajes nuevos al reanudar; los encargos son efímeros. ' + envText(r, agent),
     'Reglas:\n' + [
       'Responde en español, breve y al grano. Aporta algo nuevo: una objeción, un dato, un riesgo o una propuesta concreta. No repitas lo ya dicho ni des la razón por cortesía.',
       'Para dirigirte a alguien usa @Nombre; esa persona o agente hablará después.' + (orch && !isOrch ? ' Las dudas menores pregúntaselas a @' + orch.name + ', no a la persona.' : ''),
@@ -1068,6 +1096,16 @@ export function buildPrompt(r, agent, upload) {
     'Historial (lo más reciente al final):\n\n' + history({ ...r, summary: null, messages: pendingMessages(r) }, upload),
     isOrch ? 'Estado del turno:' : '',
     isOrch ? usageReport(r) : '',
+    'Ahora te toca a ti, ' + agent.name + '.',
+  ].filter(Boolean).join('\n\n');
+}
+export function buildResumePrompt(r, agent, lastMsgId, upload) {
+  const index = r.messages.findIndex(m => m.id === lastMsgId);
+  return [
+    'Mensajes nuevos (lo más reciente al final):\n\n' + history({ ...r, summary: null, messages: r.messages.slice(index + 1) }, upload),
+    'Estado del turno:', envText(r, agent),
+    'Participantes activos: ' + r.agents.filter(a => a.active).map(a => `${a.name} (${a.role})`).join(', '),
+    agent.role === 'orchestrator' ? usageReport(r) : '',
     'Ahora te toca a ti, ' + agent.name + '.',
   ].filter(Boolean).join('\n\n');
 }

@@ -1,5 +1,6 @@
 // Adaptadores de CLI (Codex y Claude Code) y modo demo.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -7,6 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { readdirSync, existsSync } from 'node:fs';
 
 export const MESSAGE = 8000;
+export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function sessionIdFrom(engine, event) {
+  const id = engine === 'codex' ? (event?.type === 'thread.started' ? event.thread_id : null)
+    : engine === 'claude' ? event?.session_id : null;
+  return typeof id === 'string' && SESSION_ID.test(id) ? id : null;
+}
 const MAX_OUTPUT = 1_000_000;   // por línea y para lo que se guarda
 const MAX_STREAM = 32_000_000;  // total que puede emitir la CLI (stream-json incluye resultados de herramientas)
 export const ENGINES = { codex: 'Codex', claude: 'Claude' };
@@ -79,16 +86,18 @@ export const DATA_DENY = appDataPaths.flatMap(path => [
   ...dataRules(path + '/*.json'),
   ...dataRules(path + '/uploads/**', ['Edit', 'Write']),
 ]);
-export function codexArgs({ model, effort, tools, winSandbox, workspace = '', extraFolders = [], network = false, images = [] }) {
+export function codexArgs({ model, effort, tools, winSandbox, workspace = '', extraFolders = [], network = false, images = [], session = false, sessionId = null }) {
   return ['-a', 'never',
     ...(tools === 'none' ? ['-c', 'features.shell_tool=false'] : []),
     '-c', "web_search='disabled'", '-c', 'features.apps=false', '-c', 'features.plugins=false',
-    'exec', ...(workspace ? ['-C', workspace] : []), '--ignore-user-config', '--sandbox', tools === 'write' ? 'workspace-write' : 'read-only', '--ephemeral', '--skip-git-repo-check',
+    'exec', ...(workspace ? ['-C', workspace] : []), '--ignore-user-config', '--sandbox', tools === 'write' ? 'workspace-write' : 'read-only',
+    ...(!session ? ['--ephemeral'] : []), '--skip-git-repo-check',
     ...(tools !== 'none' ? extraFolders.flatMap(path => ['--add-dir', path]) : []),
     ...(tools === 'write' && network === true ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []),
     ...(winSandbox && /^[a-z_-]{1,20}$/.test(winSandbox) ? ['-c', 'windows.sandbox=' + winSandbox] : []),
+    ...(session && sessionId ? ['resume', sessionId] : []),
     ...images.flatMap(path => ['-i', path]),
     '--json', '-'];
 }
@@ -117,7 +126,7 @@ export function folderGitRules(rules, folders) {
 export function isHardDeniedRule(rule) {
   return HARD_DENY.includes(rule.replace(/^Bash\(git -C "[^"]+" /, 'Bash(git '));
 }
-export function claudeArgs({ model, effort, tools, allow = [], deny: deniedRules = [], workspace = '', extraFolders = [], attachmentsDir = '', task = false }, mcpFile) {
+export function claudeArgs({ model, effort, tools, allow = [], deny: deniedRules = [], workspace = '', extraFolders = [], attachmentsDir = '', task = false, session = false, sessionId = null }, mcpFile) {
   // Un encargo no hereda aprobaciones de Bash que puedan ampliar Git.
   const extra = allow.filter(r => RULE.test(r) && (!task || !/^Bash(?:\(|$)/.test(r)));
   const taskGit = [...READ_GIT, 'Bash(git rev-parse --show-toplevel)', 'Bash(git rev-parse --git-dir)'];
@@ -134,7 +143,8 @@ export function claudeArgs({ model, effort, tools, allow = [], deny: deniedRules
   const gitRules = rules => folderGitRules(rules, folders);
   const perm = tools === 'none' ? []
     : tools === 'read' ? ['--tools', readTools.join(','), '--allowedTools', ...READ_TOOLS, ...READ_GIT, ...gitRules(READ_GIT), ...readExtra, '--permission-mode', 'dontAsk']
-    : ['--tools', [...READ_TOOLS, 'Edit', 'Write', 'Bash'].join(','), '--allowedTools', ...READ_TOOLS, ...safe, ...gitRules(safe), ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
+    // Las herramientas web solo se cargan si hay una regla WebSearch/WebFetch aprobada.
+    : ['--tools', [...new Set([...READ_TOOLS, 'Edit', 'Write', 'Bash', ...extra.filter(r => /^Web(Search|Fetch)(?:\(|$)/.test(r)).map(r => r.split('(')[0])])].join(','), '--allowedTools', ...READ_TOOLS, ...safe, ...gitRules(safe), ...extra, '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'];
   // Bloqueos duros para Claude salvo que la persona/orquestador haya aprobado exactamente esa regla.
   const deny = [
     ...deniedRules.filter(r => typeof r === 'string' && RULE.test(r)),
@@ -150,7 +160,7 @@ export function claudeArgs({ model, effort, tools, allow = [], deny: deniedRules
     ...(attachmentsDir ? ['--add-dir', attachmentsDir] : []),
     '--disallowedTools', 'mcp__*', ...deny,'--strict-mcp-config', '--mcp-config', mcpFile, '--setting-sources', '',
     // stream-json + parciales: el texto llega por trozos y se ve escribir en la sala; el resultado final sigue siendo el evento "result".
-    '--no-session-persistence', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    ...(session && !task ? (sessionId ? ['--resume', sessionId] : ['--session-id', randomUUID()]) : ['--no-session-persistence']), '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     ...(model ? ['--model', model] : []),
     ...(effort ? ['--effort', effort] : [])];
 }
@@ -334,18 +344,27 @@ export function progressFrom(engine, ev, state) {
 const winQuote = x => x === '' ? '""' : /[\s"]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
 
 // agent: {engine, model, effort}; opts: {prompt, workspace, tools, signal, timeoutMs}
-export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], tools, allow = [], deny = [], network = false, attachmentsDir = '', images = [], profile = null, signal, task = false, timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
+export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], tools, allow = [], deny = [], network = false, attachmentsDir = '', images = [], profile = null, signal, task = false, session = false, sessionId = null, sessionKey = '', timeoutMs = 120000, onProgress = null, onLimits = null, onEventShape = null }) {
   const dir = await mkdtemp(join(tmpdir(), 'mesa-agentes-'));
   let usage = null;
+  let returnedSessionId = null;
   try {
     if (signal.aborted) throw fail(499, 'Turno cancelado.');
+    // Claude busca sus sesiones por cwd: una sala sin workspace también necesita uno estable.
+    let cwd = workspace || dir;
+    if (!workspace && session && !task) {
+      if (!/^[a-zA-Z0-9-]{1,100}$/.test(sessionKey)) throw fail(400, 'Clave de sesión inválida.');
+      cwd = join(tmpdir(), 'mesa-session-' + sessionKey);
+      await mkdir(cwd, { recursive: true });
+    }
     if (profile) { await mkdir(profile.codex, { recursive: true }); await mkdir(profile.claude, { recursive: true }); }
     const mcpFile = join(dir, 'no-mcp.json');
     if (agent.engine === 'claude') await writeFile(mcpFile, '{"mcpServers":{}}');
     if (workspace && !WORKSPACE_PATH.test(workspace)) throw fail(400, 'Carpeta del proyecto inválida.');
     if (!Array.isArray(extraFolders) || extraFolders.length > 5 || extraFolders.some(path => typeof path !== 'string' || !WORKSPACE_PATH.test(path))) throw fail(400, 'Carpetas adicionales inválidas.');
     for (const path of [attachmentsDir, ...images]) if (path && !WORKSPACE_PATH.test(path)) throw fail(400, 'Ruta de adjunto inválida.');
-    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, deny, network, workspace: workspace || '', extraFolders, attachmentsDir, images, task };
+    if (sessionId && !SESSION_ID.test(sessionId)) throw fail(400, 'Sesión inválida.');
+    const opts = { model: agent.model, effort: agent.effort, winSandbox: agent.winSandbox, tools: workspace ? tools : 'none', allow, deny, network, workspace: workspace || '', extraFolders, attachmentsDir, images, task, session: session && !task, sessionId };
     for (const v of [opts.model, opts.effort]) if (v && !SAFE_TOKEN.test(v)) throw fail(400, 'Modelo o esfuerzo inválido.');
     let args = agent.engine === 'codex' ? codexArgs(opts) : claudeArgs(opts, mcpFile);
     if (agent.engine === 'claude') {
@@ -362,7 +381,7 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
     const name = ENGINES[agent.engine];
     const output = await new Promise((resolve, reject) => {
       if (signal.aborted) return reject(fail(499, 'Turno cancelado.'));
-      const proc = spawn(command, launchArgs, { cwd: workspace || dir, env: shellEnv(profile, tools), windowsHide: true, windowsVerbatimArguments: win, stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(command, launchArgs, { cwd, env: shellEnv(profile, tools), windowsHide: true, windowsVerbatimArguments: win, stdio: ['pipe', 'pipe', 'pipe'] });
       let size = 0, problem; const pieces = [];
       const stop = err => {
         if (problem) return;
@@ -390,6 +409,7 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
         if (!l.trim()) return;
         let ev = null; try { ev = JSON.parse(l); } catch {}
         usage = usageFrom(agent.engine, ev) || usage;
+        returnedSessionId = sessionIdFrom(agent.engine, ev) || returnedSessionId;
         const limits = limitsFrom(agent.engine, ev);
         if (limits && onLimits) try { onLimits(agent.engine, limits); } catch {}
         if (agent.engine === 'codex' && onEventShape) {
@@ -426,7 +446,7 @@ export async function invokeCLI(agent, { prompt, workspace, extraFolders = [], t
       });
       proc.stdin.end(prompt, 'utf8');
     });
-    try { return { text: parseReply(agent.engine, output), usage }; } catch { throw fail(502, 'La CLI de ' + name + ' no devolvió una respuesta válida.'); }
+    try { return { text: parseReply(agent.engine, output), usage, sessionId: returnedSessionId }; } catch { throw fail(502, 'La CLI de ' + name + ' no devolvió una respuesta válida.'); }
   } catch (e) {
     if (usage) e.usage = usage; // un turno fallido también puede haber consumido tokens
     throw e;
