@@ -3,15 +3,15 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
-import { Store } from './orchestrator.mjs';
+import { Store, MAX_VIDEO_UPLOAD } from './orchestrator.mjs';
 import { LimitsStore } from './limits.mjs';
 import { codexDefaults, ENGINES, EFFORTS, TOOL_LEVELS, SAFE_BASH, HARD_DENY } from './engines.mjs';
 export { parseReply } from './engines.mjs';
 
 const LIMIT = 64000;
-const UPLOAD_LIMIT = Math.ceil(10 * 1024 * 1024 * 4 / 3) + 4096;   // 10 MB en base64 + JSON
+const UPLOAD_LIMIT = Math.ceil(MAX_VIDEO_UPLOAD * 4 / 3) + 4096;   // vídeo en base64 + JSON; addUpload valida según MIME
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
-const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
+const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/theme.js', ['theme.js', 'text/javascript']],['/style.css', ['style.css', 'text/css']]]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // Notificación nativa de Windows. Título y cuerpo viajan por variables de entorno, nunca dentro del script.

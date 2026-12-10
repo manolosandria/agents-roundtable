@@ -169,8 +169,8 @@ function onEvent(ev) {
   if (!room) return;
   if (ev.type === 'message') { room.messages.push(ev.message); drawMessage(ev.message, true); if (ev.message.kind === 'approval') refreshRoom(); if (el('modal-history').open) { clearTimeout(histTimer); histTimer = setTimeout(drawHistory, 500); } }
   else if (ev.type === 'status') { room.running = ev.running; room.status = ev.status; drawRun(); if (!ev.running) loadRooms(); }
-  else if (ev.type === 'room') { const { messages } = room; room = { ...ev.room, messages }; drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); }
-  else if (ev.type === 'draft') drawDraft(ev.draft);
+  else if (ev.type === 'room') { const { messages } = room; room = { ...ev.room, messages }; drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); drawFiles(); }
+else if (ev.type === 'draft') drawDraft(ev.draft);
   else if (ev.type === 'usage') { room.usage = ev.usage; drawUsage(); }
 }
 
@@ -326,10 +326,10 @@ function drawLimits() {
 }
 setInterval(drawLimits, 60e3); // actualiza «hace…» y caduca ventanas reiniciadas
 
-async function refreshRoom() { if (room) { room = await api('GET', '/api/rooms/' + room.id); drawApprovals(); loadRooms(); } }
+async function refreshRoom() { if (room) { room = await api('GET', '/api/rooms/' + room.id); drawApprovals(); drawFiles(); loadRooms(); } }
 
 // --- dibujo --------------------------------------------------------------
-function drawAll() { el('room-name').textContent = room.name; drawTimeline(); drawDraft(room.draft || null); drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); }
+function drawAll() { el('room-name').textContent = room.name; drawTimeline(); drawDraft(room.draft || null); drawAgents(); drawApprovals(); drawSettings(); drawRun(); drawUsage(); drawFiles(true); }
 function drawRun() {
   el('run-status').textContent = room.running ? (room.status || 'Debatiendo…') : '';
   el('stop').hidden = !room.running;
@@ -386,8 +386,9 @@ function mentionFor(name) {
 // ** y * solo abren tras inicio/espacio/apertura (no en globs como src/**/*.ts ni Bash(x:*)) y cierran pegados al texto.
 const INLINE = /`([^`\n]+)`|(?<![^\s(\[{"'¿¡])\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)(?![\p{L}\p{N}_])|(?<![^\s(\[{"'¿¡])\*(?![\s*])([^*\n]*?[^\s*])\*(?![\p{L}\p{N}_*])|\[(CONSENSO|PASO)\]|(?<![\p{L}\p{N}_.])@([\p{L}\p{N}_-]+)/gu;
 function inlineNodes(text) {
-  const out = []; let last = 0, m; INLINE.lastIndex = 0;
-  while ((m = INLINE.exec(text))) {
+  // matchAll clona la regex: la llamada recursiva (negrita/cursiva) no pisa el lastIndex de esta (antes: bucle infinito)
+  const out = []; let last = 0;
+  for (const m of text.matchAll(INLINE)) {
     const eng = m[5] ? mentionFor(m[5]) : null;
     if (m[5] && !eng) continue;   // @alguien desconocido: se queda como texto
     if (m.index > last) out.push(text.slice(last, m.index));
@@ -511,6 +512,7 @@ function drawMessage(m, live) {
   else node = h('article', { className: 'message ' + (m.role === 'human' ? 'human' : m.engine) + ' ' + roleClass(m.agentId, m.role === 'human') },
     h('header', {}, h('b', { textContent: m.name }), h('small', { textContent: (m.engine ? ENG[m.engine] + (m.model ? ' · ' + m.model : '') + ' · ' : '') + time(m.at) })),
     h('div', { className: 'body rich' }, richFor(m)), attachmentsView(m));
+  if (m.id) node.dataset.mid = m.id;
   if (live) node.classList.add('live');
   // Respuesta de un agente en vivo: ocupa el sitio de su borrador y termina de escribirse desde donde iba.
   const draft = live && m.role === 'agent' ? [draftNode, endingDraft].find(d => d?.dataset.agent === m.agentId) : null;
@@ -525,6 +527,42 @@ function drawMessage(m, live) {
 
 // --- en vivo: borrador que se va escribiendo ------------------------------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const animOff = () => calm.matches || document.documentElement.dataset.anim === 'off';
+// --- apariencia: paleta, fondo y animaciones (theme.js aplica lo guardado antes de pintar) ---
+{
+  const root = document.documentElement, pop = el('look-pop'), btn = el('look-btn');
+  const sync = () => {
+    for (const [name, key] of [['look-palette', 'palette'], ['look-bg', 'bg']])
+      for (const r of pop.querySelectorAll(`input[name=${name}]`)) r.checked = r.value === root.dataset[key];
+    el('look-anim').checked = root.dataset.anim !== 'off';
+  };
+  pop.addEventListener('change', e => {
+    const t = e.target;
+    if (t.name === 'look-palette') { root.dataset.palette = t.value; lsSet('mesa-palette', t.value); }
+    else if (t.name === 'look-bg') { root.dataset.bg = t.value; lsSet('mesa-bg', t.value); }
+    else if (t.id === 'look-anim') { root.dataset.anim = t.checked ? 'on' : 'off'; lsSet('mesa-anim', root.dataset.anim); }
+  });
+  let closedAt = 0; // el clic en el botón con el popover abierto lo cierra por "clic fuera" justo antes: no reabrir
+  btn.onclick = () => {
+    if (pop.matches(':popover-open')) { pop.hidePopover(); return; }
+    if (performance.now() - closedAt < 250) return;
+    hideAllInfo(); sync(); pop.showPopover();
+    const b = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    pop.style.left = Math.max(8, Math.min(b.right - w, innerWidth - w - 8)) + 'px';
+    pop.style.top = Math.max(8, Math.min(b.bottom + 6, innerHeight - h - 8)) + 'px';
+    (pop.querySelector('input:checked') || pop.querySelector('input')).focus();
+  };
+  pop.addEventListener('toggle', e => { if (e.newState === 'closed') closedAt = performance.now(); btn.setAttribute('aria-expanded', e.newState === 'open'); if (e.newState === 'closed' && pop.contains(document.activeElement)) btn.focus(); });
+  // foco atrapado: Tab/Shift+Tab giran dentro del popover (Esc y clic fuera cierran por ser popover="auto")
+  pop.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const f = [...pop.querySelectorAll('input')].filter(i => !i.disabled && (i.type !== 'radio' || i.checked || !pop.querySelector(`input[name=${i.name}]:checked`)));
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+}
 let draftNode = null, endingDraft = null, speaking = null;
 const typers = new WeakMap();
 // Avanza el texto visible hacia `target` a un ritmo que acelera cuanto más falta (no se queda atrás en respuestas largas).
@@ -545,7 +583,7 @@ function typeInto(div, target) {
     div.replaceChildren(renderRich(t.target)); div.classList.add('rich');
     if (div.getBoundingClientRect().top < log.getBoundingClientRect().top) log.scrollTop = log.scrollHeight - fromEnd;
   };
-  if (calm.matches || document.hidden) { t.shown = target; settle(); return; }
+  if (animOff() || document.hidden) { t.shown = target; settle(); return; }
   const step = () => {
     const log = el('timeline'), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     const left = t.target.length - t.shown.length;
@@ -746,17 +784,88 @@ async function addFiles(list) {
     drawAttachments();
   }
 }
+// --- archivos de la sala: miniaturas (panel y chat) y visor modal. Solo nodos DOM con textContent/atributos. ---
+const fileKind = t => /^image\//.test(t || '') ? 'img' : /^video\//.test(t || '') ? 'vid' : 'other';
+const fileExt = n => { const e = String(n || '').includes('.') ? String(n).split('.').pop() : ''; return (e || 'FILE').slice(0, 4).toUpperCase(); };
+const fileSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : (n ? fmtN(n) + ' B' : '');
+const fileBy = u => u.by || 'human'; // sin autor: la Persona
+const fileAgent = u => room.agents.find(a => a.id === u.by || a.name === u.by); // el servidor guarda el nombre
+const fileAuthor = u => fileBy(u) === 'human' ? 'Tú' : fileAgent(u)?.name || u.by || 'Agente';
+const fileMsgId = u => u.msgId || room.messages.find(m => m.attachments?.some(a => (typeof a === 'string' ? a : a.id) === u.id))?.id || '';
+function fileThumb(u, big) {
+  const url = attUrl(room.id, u.id), k = fileKind(u.type);
+  if (k === 'img') return h('img', { src: url, alt: '', loading: 'lazy' });
+  if (k === 'vid') return h('video', { src: url, preload: 'metadata', muted: true, tabIndex: -1, ariaHidden: 'true' });
+  return h('span', { className: 'f-card' }, h('b', { textContent: fileExt(u.name) }), big ? h('small', { textContent: fileSize(u.size) }) : null);
+}
+const viewer = { item: null, opener: null };
+function openViewer(u, opener) {
+  viewer.item = u; viewer.opener = opener || null;
+  const url = attUrl(room.id, u.id), k = fileKind(u.type), box = el('fv-media');
+  el('fv-title').textContent = u.name || 'Archivo';
+  el('fv-meta').textContent = [fileAuthor(u), u.type, fileSize(u.size)].filter(Boolean).join(' · ');
+  box.replaceChildren(k === 'img' ? h('img', { src: url, alt: u.name || '' })
+    : k === 'vid' ? h('video', { src: url, controls: true, preload: 'metadata' })
+    : h('a', { href: url, download: u.name || '', className: 'f-dl', textContent: 'Descargar ' + (u.name || 'archivo') }));
+  el('fv-goto').hidden = !fileMsgId(u);
+  el('modal-viewer').showModal();
+  el('fv-goto').hidden ? box.querySelector('a, video')?.focus() : el('fv-goto').focus();
+}
+el('modal-viewer').addEventListener('close', () => {
+  el('fv-media').replaceChildren(); // detiene el vídeo
+  const o = viewer.opener; viewer.opener = null;
+  const target = o?.isConnected ? o : el('files-grid').querySelector('button');
+  target?.focus();
+});
+el('fv-goto').onclick = () => {
+  const id = fileMsgId(viewer.item || {}); el('modal-viewer').close();
+  const node = id && [...el('timeline').querySelectorAll('[data-mid]')].find(n => n.dataset.mid === id);
+  if (!node) return status('Ese mensaje ya no está en el chat (quizá se resumió).');
+  node.scrollIntoView({ block: 'center', behavior: animOff() ? 'auto' : 'smooth' });
+  node.classList.add('flash'); setTimeout(() => node.classList.remove('flash'), 1500);
+};
 function attachmentsView(m) {
   if (!m.attachments?.length) return null;
   const box = h('div', { className: 'atts' });
   for (const a of m.attachments) {
-    const att = typeof a === 'string' ? { id: a, name: a, type: '' } : a;
-    const url = attUrl(room.id, att.id);
-    box.append(att.type?.startsWith('image/')
-      ? h('a', { href: url, target: '_blank', rel: 'noopener', title: att.name }, h('img', { src: url, alt: att.name, loading: 'lazy' }))
-      : h('a', { href: url, target: '_blank', rel: 'noopener', textContent: '📎 ' + att.name }));
+    const att = { ...(typeof a === 'string' ? { id: a, name: a, type: '' } : a), msgId: m.id, by: m.role === 'human' ? 'human' : m.agentId };
+    const b = h('button', { type: 'button', className: 'att-thumb ' + fileKind(att.type), title: att.name, ariaLabel: 'Ver ' + att.name }, fileThumb(att, false));
+    if (fileKind(att.type) === 'other') b.append(h('span', { className: 'att-name', textContent: att.name }));
+    b.onclick = () => openViewer(att, b);
+    box.append(b);
   }
   return box;
+}
+// Panel «Archivos»: plegable (mesa-files-open), filtros en chips y rejilla.
+let filesFilter = 'all', filesSig = '';
+const FILE_FILTERS = [['all', 'Todos', u => true], ['mine', 'Míos', u => fileBy(u) === 'human'], ['agents', 'Agentes', u => fileBy(u) !== 'human'],
+  ['img', 'Imágenes', u => fileKind(u.type) === 'img'], ['vid', 'Vídeos', u => fileKind(u.type) === 'vid'], ['other', 'Otros', u => fileKind(u.type) === 'other']];
+function setFilesOpen(open, save) {
+  el('files-fold').setAttribute('aria-expanded', open); el('files-body').hidden = !open; el('panel-files').classList.toggle('folded', !open);
+  if (save) try { localStorage.setItem('mesa-files-open', open ? '1' : '0'); } catch { /* solo en memoria */ }
+}
+{ let st = null; try { st = localStorage.getItem('mesa-files-open'); } catch { /* sin almacenamiento */ }
+  setFilesOpen(st === null ? !narrowMq.matches : st === '1'); }
+el('files-fold').onclick = () => setFilesOpen(el('files-fold').getAttribute('aria-expanded') !== 'true', true);
+function drawFiles(force) {
+  const ups = room?.uploads || [];
+  const sig = room ? room.id + '|' + filesFilter + '|' + ups.map(u => u.id + u.by).join(',') + '|' + room.agents.map(a => a.id + a.name).join(',') : '';
+  if (!force && sig === filesSig) return; filesSig = sig;
+  el('files-count').textContent = ups.length ? '(' + ups.length + ')' : '';
+  const bar = el('files-filters'), grid = el('files-grid'); bar.replaceChildren(); grid.replaceChildren();
+  for (const [key, label] of FILE_FILTERS) {
+    const b = h('button', { type: 'button', className: 'chip-btn' + (key === filesFilter ? ' on' : ''), textContent: label, ariaPressed: String(key === filesFilter) });
+    b.onclick = () => { filesFilter = key; drawFiles(true); el('files-filters').children[FILE_FILTERS.findIndex(f => f[0] === key)]?.focus(); };
+    bar.append(b);
+  }
+  const test = FILE_FILTERS.find(f => f[0] === filesFilter)[2], shown = ups.filter(test);
+  if (!shown.length) grid.append(h('p', { className: 'caption', textContent: ups.length ? 'Nada con este filtro.' : 'Aún no hay archivos.' }));
+  for (const u of [...shown].reverse()) {
+    const b = h('button', { type: 'button', className: 'f-item ' + fileKind(u.type), title: u.name, ariaLabel: `${u.name}, de ${fileAuthor(u)}` },
+      fileThumb(u, true), h('span', { className: 'f-tag ' + roleClass(fileBy(u) === 'human' ? null : fileAgent(u)?.id, fileBy(u) === 'human'), textContent: fileAuthor(u) }));
+    b.onclick = () => openViewer(u, b);
+    grid.append(b);
+  }
 }
 el('attach-btn').onclick = () => el('attach-input').click();
 el('attach-input').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };

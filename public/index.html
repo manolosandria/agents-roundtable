@@ -1,7 +1,17 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mesa de Agentes</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mesa de Agentes</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
 <body>
+<div id="bg-deco" aria-hidden="true">
+  <i class="bb b1"></i><i class="bb b2"></i>
+  <i class="bb b3 plus"></i><i class="bb b4 plus"></i><i class="bb b5 plus"></i><i class="bb b6 plus"></i><i class="bb b7 plus"></i><i class="bb b8 plus"></i>
+  <svg class="wv wv1" viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 60 Q150 10 300 60 T600 60 T900 60 T1200 60 V120 H0Z"/></svg>
+  <svg class="wv wv2" viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 70 Q150 20 300 70 T600 70 T900 70 T1200 70 V120 H0Z"/></svg>
+  <svg class="wv wv3" viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 80 Q150 40 300 80 T600 80 T900 80 T1200 80 V120 H0Z"/></svg>
+  <div class="rg rg1"></div><div class="rg rg2"></div>
+  <svg class="pl pl1" viewBox="0 0 200 260"><g><path d="M10 260 C20 160 60 80 150 10 C140 90 100 170 10 260Z"/><path d="M10 260 C60 190 40 120 -10 90 C0 150 -10 200 10 260Z"/><path d="M20 250 C80 220 130 150 190 140 C150 200 100 240 20 250Z"/></g></svg>
+  <svg class="pl pl2" viewBox="0 0 200 260"><g><path d="M190 260 C180 160 140 80 50 10 C60 90 100 170 190 260Z"/><path d="M190 260 C140 190 160 120 210 90 C200 150 210 200 190 260Z"/><path d="M180 250 C120 220 70 150 10 140 C50 200 100 240 180 250Z"/></g></svg>
+</div>
 <div class="shell">
   <aside class="rooms">
     <div class="rooms-bar"><b id="rooms-current">Salas</b><button type="button" id="rooms-toggle" aria-expanded="false" aria-controls="room-list">Salas ▾</button></div>
@@ -10,8 +20,7 @@
     <nav id="room-list" class="fold-body"></nav>
     <section id="usage" class="usage" aria-label="Consumo de tokens de la sala" hidden>
       <div id="usage-tip" class="usage-tip" popover="manual" role="tooltip"></div>
-      <div id="row-tip" class="usage-tip" popover="manual" role="tooltip"></div>
-      <div class="section-head fold-head" data-fold-head="usage"><button type="button" class="fold-btn" id="usage-fold" aria-controls="usage-body" aria-describedby="usage-tip"><span class="chev" aria-hidden="true"></span><span class="eyebrow">TOKENS</span><span id="usage-warn" class="warn-dot" hidden role="img" aria-label="Algún agente tiene consumo anómalo"></span></button><span class="info"><button type="button" class="info-btn" aria-label="Qué significan estas cifras" aria-expanded="false">i</button><span class="info-text" role="note">Sesión: lo gastado desde el último reinicio del historial. Coste: a precio de API, como referencia (con suscripción no es una factura). Entrada/llamada: media de contexto enviado por llamada; si se mantiene estable, la sala está sana. La caché se cuenta aparte porque cuesta mucho menos.</span></span></div>
+      <div id="row-tip" class="usage-tip" popover="manual" role="tooltip"></div>      <div class="section-head fold-head" data-fold-head="usage"><button type="button" class="fold-btn" id="usage-fold" aria-controls="usage-body" aria-describedby="usage-tip"><span class="chev" aria-hidden="true"></span><span class="eyebrow">TOKENS</span><span id="usage-warn" class="warn-dot" hidden role="img" aria-label="Algún agente tiene consumo anómalo"></span></button><span class="info"><button type="button" class="info-btn" aria-label="Qué significan estas cifras" aria-expanded="false">i</button><span class="info-text" role="note">Sesión: lo gastado desde el último reinicio del historial. Coste: a precio de API, como referencia (con suscripción no es una factura). Entrada/llamada: media de contexto enviado por llamada; si se mantiene estable, la sala está sana. La caché se cuenta aparte porque cuesta mucho menos.</span></span></div>
       <button type="button" id="u-cycle" class="u-cycle" aria-label="Pulsa para cambiar de valor"><b id="u-cycle-val">—</b><small id="u-cycle-lbl">sesión</small></button>
       <div id="usage-body" class="fold-body">
         <div class="stats" id="u-stats">
@@ -38,6 +47,20 @@
   </aside>
 
   <main id="room" hidden>
+    <div id="look-pop" class="look-pop" popover="auto" role="dialog" aria-label="Apariencia">
+      <fieldset><legend>Paleta</legend>
+        <label><input type="radio" name="look-palette" value="cielo"><i class="sw" data-p="cielo"></i>Cielo</label>
+        <label><input type="radio" name="look-palette" value="menta"><i class="sw" data-p="menta"></i>Menta</label>
+        <label><input type="radio" name="look-palette" value="atardecer"><i class="sw" data-p="atardecer"></i>Atardecer</label>
+        <label><input type="radio" name="look-palette" value="noche"><i class="sw" data-p="noche"></i>Noche</label></fieldset>
+      <fieldset><legend>Fondo</legend>
+        <label><input type="radio" name="look-bg" value="burbujas"><i class="sw bgsw" data-b="burbujas"></i>Burbujas</label>
+        <label><input type="radio" name="look-bg" value="burbujas-plus"><i class="sw bgsw" data-b="burbujas-plus"></i>Burbujas plus</label>
+        <label><input type="radio" name="look-bg" value="olas"><i class="sw bgsw" data-b="olas"></i>Olas</label>
+        <label><input type="radio" name="look-bg" value="ondas"><i class="sw bgsw" data-b="ondas"></i>Ondas</label>
+        <label><input type="radio" name="look-bg" value="plantas"><i class="sw bgsw" data-b="plantas"></i>Plantas</label></fieldset>
+      <label class="look-anim"><input type="checkbox" id="look-anim">Animaciones</label>
+    </div>
     <header class="top">
       <h1 id="room-name" title="Doble clic para renombrar"></h1>
       <span id="run-status" class="caption" role="status"></span>
@@ -77,7 +100,8 @@
 
     <section class="block" id="panel-room" aria-labelledby="room-title">
       <div class="section-head fold-head" data-fold-head="room"><h2 id="room-title"><button type="button" class="fold-btn" aria-controls="room-settings"><span class="chev" aria-hidden="true"></span>Sala</button></h2>
-        <button type="button" id="rules-btn" class="chip-btn" title="Reglas de permisos">Reglas</button></div>
+        <span class="head-btns"><button type="button" id="look-btn" class="icon-btn" aria-label="Apariencia" aria-haspopup="dialog" aria-expanded="false" title="Apariencia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.8 0-1.2-1-1.4-1-2.5 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg></button>
+        <button type="button" id="rules-btn" class="chip-btn" title="Reglas de permisos">Reglas</button></span></div>
       <form id="room-settings" class="stack fold-body">
         <div class="field"><div class="lbl"><label for="s-workspace">Carpeta del proyecto</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Donde trabajan los agentes: ahí leen y editan. Vacía = la propia app. Para otro proyecto, crea otra sala con su ruta.</span></span></div>
           <input id="s-workspace" placeholder="vacío = raíz de la app"></div>
@@ -122,6 +146,14 @@
       <label class="check small"><input type="checkbox" id="keep-summary" checked> Conservar resumen al reiniciar</label>
       </div>
     </section>
+
+    <section class="block" id="panel-files" aria-labelledby="files-title">
+      <div class="section-head fold-head"><h2 id="files-title"><button type="button" class="fold-btn" id="files-fold" aria-expanded="true" aria-controls="files-body"><span class="chev" aria-hidden="true"></span>Archivos <small id="files-count"></small></button></h2><span class="icon-btn files-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span></div>
+      <div id="files-body" class="fold-body">
+        <div id="files-filters" class="files-filters" role="group" aria-label="Filtrar archivos"></div>
+        <div id="files-grid" class="files-grid"></div>
+      </div>
+    </section>
   </aside>
 </div>
 
@@ -154,7 +186,15 @@
   </form>
 </dialog>
 
-<dialog id="modal-history" class="modal wide" aria-labelledby="mh-title">
+<dialog id="modal-viewer" class="modal wide viewer" aria-labelledby="fv-title">
+  <div class="stack">
+    <div class="section-head"><h2 id="fv-title"></h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="fv-media" class="fv-media"></div>
+    <div class="row"><button type="button" id="fv-goto">Ir al mensaje</button><span id="fv-meta" class="caption"></span></div>
+  </div>
+</dialog>
+
+<dialog id="modal-history"class="modal wide" aria-labelledby="mh-title">
   <div class="stack">
     <div class="section-head"><h2 id="mh-title">Historial</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="row nowrap">
