@@ -748,10 +748,10 @@ el('s-extra').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ad
 el('s-extra').oninput = () => { el('extra-error').textContent = ''; };
 
 // --- acciones ------------------------------------------------------------
-el('new-room-btn').onclick = () => { el('new-room-name').value = ''; el('modal-room').showModal(); el('new-room-name').focus(); };
+el('new-room-btn').onclick = () => { el('new-room-name').value = ''; el('new-room-orch').value = 'claude'; document.querySelector('input[name="new-room-team"][value="auto"]').checked = true; el('modal-room').showModal(); el('new-room-name').focus(); };
 el('new-room').onsubmit = guard(async e => {
   e.preventDefault();
-  const r = await api('POST', '/api/rooms', { name: el('new-room-name').value });
+  const r = await api('POST', '/api/rooms', { name: el('new-room-name').value, orchestrator: el('new-room-orch').value, team: document.querySelector('input[name="new-room-team"]:checked').value });
   el('modal-room').close(); await openRoom(r.id);
 });
 // Renombrar en el sitio: Enter o salir del campo guarda, Esc cancela; vacío o igual deja el nombre anterior.

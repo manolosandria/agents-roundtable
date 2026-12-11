@@ -164,6 +164,15 @@
   <form method="dialog" id="new-room" class="stack">
     <h2 id="mr-title">Nueva sala</h2>
     <input id="new-room-name" maxlength="60" placeholder="Nombre de la sala" required>
+    <label class="field">Orquestador
+      <select id="new-room-orch"><option value="claude" selected>Claude</option><option value="codex">Codex</option><option value="random">Aleatorio</option></select>
+    </label>
+    <fieldset class="team-pick">
+      <legend>Equipo</legend>
+      <label class="check"><input type="radio" name="new-room-team" value="auto" checked> Lo arma el orquestador</label>
+      <label class="check"><input type="radio" name="new-room-team" value="preset"> Clásico: orquestador, Codex y Claude</label>
+      <p class="caption">El orquestador propone y crea a los agentes que haga falta; el clásico trae tres ya listos.</p>
+    </fieldset>
     <div class="row end"><button type="button" data-close>Cancelar</button><button class="primary">Crear</button></div>
   </form>
 </dialog>

@@ -189,14 +189,22 @@ export class Store {
   touch(r) { r.updatedAt = Date.now(); this.save(); }
   changed(r) { this.touch(r); this.emit(r.id, { type: 'room', room: this.view(r) }); }
 
-  createRoom({ name, preset = true } = {}) {
+  createRoom({ name, preset = true, orchestrator = 'claude', team = 'preset' } = {}) {
+    if (typeof orchestrator !== 'string' || (orchestrator !== 'random' && !Object.hasOwn(ENGINES, orchestrator))) throw fail(400, 'Motor de orquestador invalido.');
+    if (team !== 'auto' && team !== 'preset') throw fail(400, 'Equipo inválido.');
+    if (orchestrator === 'random') {
+      const engines = Object.keys(ENGINES);
+      orchestrator = engines[Math.floor(Math.random() * engines.length)];
+    }
     name = String(name ?? '').trim().slice(0, 60) || 'Sala ' + (this.rooms.size + 1);
     const r = { id: randomUUID(), name, createdAt: Date.now(), updatedAt: Date.now(), ...this.blank() };
     if (preset) {
-      r.agents.push({ id: randomUUID(), name: 'Orquestador', engine: 'claude', model: '', effort: '', role: 'orchestrator', active: true,
+      r.agents.push({ id: randomUUID(), name: 'Orquestador', engine: orchestrator, model: orchestrator === 'codex' ? this.codex.model || '' : '', effort: orchestrator === 'codex' ? this.codex.effort || '' : '', role: 'orchestrator', active: true,
         persona: 'Coordinas la mesa: repartes el trabajo, resuelves dudas menores de los demás sin molestar a la persona, decides el siguiente paso y cierras con un resumen breve.' });
-      r.agents.push({ id: randomUUID(), name: 'Codex', engine: 'codex', model: this.codex.model || '', effort: this.codex.effort || '', role: 'member', persona: '', active: true });
-      r.agents.push({ id: randomUUID(), name: 'Claude', engine: 'claude', model: '', effort: '', role: 'member', persona: '', active: true });
+      if (team === 'preset') {
+        r.agents.push({ id: randomUUID(), name: 'Codex', engine: 'codex', model: this.codex.model || '', effort: this.codex.effort || '', role: 'member', persona: '', active: true });
+        r.agents.push({ id: randomUUID(), name: 'Claude', engine: 'claude', model: '', effort: '', role: 'member', persona: '', active: true });
+      }
     }
     this.rooms.set(r.id, r); this.touch(r); return r;
   }
@@ -1072,7 +1080,7 @@ function promptPrefix(r, agent) {
     'Eres ' + agent.name + ', un agente que funciona con ' + ENGINES[agent.engine] + (agent.model ? ' (modelo ' + agent.model + (agent.effort ? ', esfuerzo ' + agent.effort : '') + ')' : '') + ', en una mesa de trabajo local llamada "' + r.name + '" con una persona y otros agentes.',
     agent.persona ? 'Tu rol: ' + agent.persona : '',
     isOrch ? 'Eres el ORQUESTADOR. Asigna tareas concretas con @Nombre, resuelve tú las dudas menores de los demás para no interrumpir a la persona, y menciona a @Persona solo para decisiones que cambian su objetivo o que no puedas resolver. Cuando el trabajo esté hecho, resume en pocas líneas y termina con [CONSENSO].' : '',
-    isOrch ? 'Puedes crear agentes con una directiva por línea, sin comillas externas ni bloques de código: [INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]. Retira con [RETIRAR nombre=Front]. Catálogo: ' + JSON.stringify(CATALOG) + '. Opus, esfuerzo high y más de 3 miembros activos requieren aprobación de la Persona. Los nuevos agentes reciben su rol como tarea.' : '',
+    isOrch ? 'Puedes crear agentes con una directiva por línea, sin comillas externas ni bloques de código: [INVOCAR nombre=Front rol="Implementador de interfaz, solo public/" cli=claude modelo=claude-sonnet-5-5 esfuerzo=medium]. Retira con [RETIRAR nombre=Front]. Catálogo: ' + JSON.stringify(CATALOG) + '. Opus, esfuerzo high y más de 3 miembros activos requieren aprobación de la Persona. Los nuevos agentes reciben su rol como tarea. Arma el equipo segun la tarea: elige el implementador por el tipo de trabajo (Codex: servidor, pruebas, scripts; Claude: interfaz, textos, revision) y usa siempre como revisor un motor distinto al del implementador; si solo hay un motor disponible, usa al menos otro modelo.' : '',
     isOrch ? 'Reparte encargos sin historial con una directiva por línea: [ENCARGAR nombre=Codex archivos="engines.mjs,test/" tarea="Revisa permisos y pruebas"]. Solo tú puedes usarlos, nunca contigo mismo. Hasta 3 en paralelo si sus rutas no se solapan; dos encargos Claude comparten perfil y se ejecutan en serie. Sin archivos se ejecutan en serie. Cada encargo consume un turno y después vuelves tú. Incluye toda la información necesaria en la tarea. Los valores entre comillas dobles no admiten comillas dobles internas; usa comillas simples dentro de tarea.' : '',
     'Participantes activos:\n- Persona (humano, decide lo importante)\n' + active.map(desc).join('\n'),
     'Entorno: la app "Mesa de Agentes" corre en Windows en la máquina de la persona y lanza cada agente con su CLI oficial (codex exec / claude -p). Los turnos normales mantienen una sesión propia y reciben solo los mensajes nuevos al reanudar; los encargos son efímeros. ' + envText(r, agent),

@@ -12,6 +12,71 @@ import { Store, buildPrompt, approvalPrompt, history, mentions, controlText, sen
 
 const wait = (store, id) => new Promise(res => { const t = setInterval(() => { if (!store.runs.has(id)) { clearInterval(t); res(); } }, 20); });
 
+test('crear sala conserva el trío por defecto y auto deja solo al orquestador', () => {
+  const store = new Store(null);
+  const defaults = store.createRoom({});
+  assert.deepEqual(defaults.agents.map(a => [a.name, a.engine, a.role, a.model, a.effort]), [
+    ['Orquestador', 'claude', 'orchestrator', '', ''],
+    ['Codex', 'codex', 'member', '', ''],
+    ['Claude', 'claude', 'member', '', ''],
+  ]);
+  const auto = store.createRoom({ team: 'auto' });
+  assert.equal(auto.agents.length, 1);
+  assert.deepEqual({ ...auto.agents[0], id: '' }, { ...defaults.agents[0], id: '' });
+  assert.equal(store.createRoom({ team: 'preset' }).agents.length, 3);
+  for (const team of ['auto', 'preset']) {
+    assert.equal(store.createRoom({ preset: false, team, orchestrator: 'codex' }).agents.length, 0);
+  }
+});
+
+test('crear sala permite orquestador Codex con sus valores por defecto y motor aleatorio válido', () => {
+  const store = new Store(null, { codex: { model: 'gpt-6.1-sol', effort: 'medium' } });
+  for (const team of ['auto', 'preset']) {
+    const r = store.createRoom({ orchestrator: 'codex', team });
+    const a = r.agents[0];
+    assert.equal(a.engine, 'codex');
+    assert.equal(a.name, 'Orquestador');
+    assert.equal(a.role, 'orchestrator');
+    assert.equal(a.model, 'gpt-6.1-sol');
+    assert.equal(a.effort, 'medium');
+    assert.equal(a.active, true);
+    assert.equal(r.agents.length, team === 'auto' ? 1 : 3);
+  }
+  for (let i = 0; i < 20; i++) {
+    assert.ok(['claude', 'codex'].includes(store.createRoom({ orchestrator: 'random' }).agents[0].engine));
+  }
+});
+
+test('HTTP crear sala propaga opciones y rechaza motores, equipos y tipos inválidos', async t => {
+  const { call, store } = await serve(t);
+  const response = await call('POST', '/api/rooms', { name: 'Automática', orchestrator: 'codex', team: 'auto' });
+  assert.equal(response.status, 200);
+  const room = await response.json();
+  assert.equal(room.name, 'Automática');
+  assert.equal(room.agents.length, 1);
+  assert.equal(room.agents[0].engine, 'codex');
+  const count = store.rooms.size;
+  for (const orchestrator of ['otro', 'toString', '', null, 1, {}, ['claude']]) {
+    const res = await call('POST', '/api/rooms', { orchestrator });
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: 'Motor de orquestador invalido.' });
+  }
+  for (const body of [{ name: 1 }, { name: null }, { team: 'otro' }, { team: null }, { team: [] }, { preset: 'false' }]) {
+    assert.equal((await call('POST', '/api/rooms', body)).status, 400);
+  }
+  assert.equal(store.rooms.size, count);
+});
+
+test('prompt del orquestador incluye reparto y revisión por otro motor', () => {
+  const store = new Store(null);
+  const instruction = 'Arma el equipo segun la tarea: elige el implementador por el tipo de trabajo (Codex: servidor, pruebas, scripts; Claude: interfaz, textos, revision) y usa siempre como revisor un motor distinto al del implementador; si solo hay un motor disponible, usa al menos otro modelo.';
+  for (const orchestrator of ['claude', 'codex']) {
+    const room = store.createRoom({ orchestrator });
+    assert.ok(buildPrompt(room, room.agents[0]).includes(instruction));
+    assert.ok(!buildPrompt(room, room.agents[1]).includes(instruction));
+  }
+});
+
 test('history integra el resumen y solo mensajes posteriores a upTo, incluso tras reset', () => {
   const store = new Store(null), r = store.createRoom({});
   const old = store.push(r, { role: 'human', text: 'mensaje antiguo' });

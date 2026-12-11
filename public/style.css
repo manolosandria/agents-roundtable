@@ -44,6 +44,13 @@ details.sys.summary{font-size:.74rem;opacity:.8;text-align:left;margin:6px 0}det
 .card{border:1px solid #e8c48a;background:#fff8ea;border-radius:10px;padding:8px;margin:8px 0;display:flex;flex-direction:column;gap:6px}.card p{margin:0}
 .log p{font-size:.85rem;margin:6px 0}.log small{color:var(--muted)}
 #new-room input{flex:1;min-width:0}
+#new-room .field{display:flex;flex-direction:column;gap:4px;font-size:.85rem;font-weight:600;text-align:left}
+#new-room .field select{font-weight:400}
+#new-room .team-pick{border:1px solid rgba(120,160,200,.35);border-radius:10px;padding:8px 12px 10px;margin:0;display:flex;flex-direction:column;gap:6px;text-align:left;background:rgba(255,255,255,.35)}
+#new-room .team-pick legend{font-size:.85rem;font-weight:600;padding:0 6px}
+#new-room .team-pick .check{cursor:pointer;font-weight:400;justify-content:flex-start}
+#new-room .team-pick .check input{flex:none;width:auto;margin:0;accent-color:var(--accent);cursor:pointer}
+#new-room .team-pick .caption{margin:2px 0 0;color:var(--muted)}
 :focus-visible{outline:2px solid #356b9b;outline-offset:2px}
 main[hidden],aside[hidden]{display:none}
 .tabs{position:sticky;top:0;background:var(--paper);z-index:1}
