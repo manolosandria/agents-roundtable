@@ -75,15 +75,54 @@ for (const d of document.querySelectorAll('dialog.modal')) {
   d.addEventListener('close', () => { for (const o of d.querySelectorAll('.info')) hideInfo(o); });
   d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
 }
-// Confirmación propia (sustituye a confirm): devuelve true si se pulsa el botón principal.
-const askConfirm = (text, { title = '¿Seguro?', ok = 'Aceptar' } = {}) => new Promise(resolve => {
-  const d = el('modal-confirm');
-  el('mc-title').textContent = title; el('mc-text').textContent = text; el('mc-ok').textContent = ok;
-  d.returnValue = '';
-  d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
-  d.showModal();
-  el('mc-cancel').focus();
-});
+// Diálogo propio (sustituye a alert/confirm/prompt). Promesa: sin campos -> true/false; con campos -> {nombre: valor} o null si se cancela.
+// La promesa trae .set({titulo,texto,aceptar,cancelar,peligro,bloqueado}) para cambiar el estado en vivo y .close(valor). bloqueado = sin botones ni Esc.
+// <dialog> modal atrapa el foco; Esc cancela, Enter acepta y al cerrar el foco vuelve al elemento de origen.
+let udSeq = 0;
+function uiDialog({ titulo = '¿Seguro?', texto = '', campos = [], aceptar = 'Aceptar', cancelar = 'Cancelar', peligro = false, bloqueado = false } = {}) {
+  const origin = document.activeElement;
+  const d = h('dialog', { className: 'modal confirm ui-dialog' });
+  const title = h('h2', { id: 'ud-t' + ++udSeq }), msg = h('p', { className: 'mc-text', role: 'status' });
+  const form = h('form', { method: 'dialog', className: 'stack' }), fields = h('div', { className: 'stack' });
+  const inputs = campos.map((c, i) => {
+    const input = h('input', { name: c.nombre || 'campo' + i, value: c.valor ?? '', placeholder: c.placeholder || '', autocomplete: 'off', spellcheck: false });
+    fields.append(h('label', { textContent: c.etiqueta || '' }, input)); return input;
+  });
+  const cancelBtn = h('button', { type: 'button', textContent: 'Cancelar' }), okBtn = h('button', { type: 'submit', className: 'primary', textContent: 'Aceptar' });
+  const btns = h('div', { className: 'row end' }, cancelBtn, okBtn);
+  form.append(title, msg, fields, btns); d.append(form);
+  d.setAttribute('aria-labelledby', title.id);
+  let result, locked = bloqueado;
+  const emptyVal = () => campos.length ? null : false;
+  const okVal = () => campos.length ? Object.fromEntries(inputs.map(i => [i.name, i.value])) : true;
+  const done = v => { result = v; if (d.open) d.close(); };
+  const set = o => {
+    if ('titulo' in o) title.textContent = o.titulo;
+    if ('texto' in o) { msg.textContent = o.texto; msg.hidden = !o.texto; }
+    if ('bloqueado' in o) locked = o.bloqueado;
+    if ('peligro' in o) okBtn.className = o.peligro ? 'danger' : 'primary';
+    if ('aceptar' in o) { okBtn.textContent = o.aceptar || ''; okBtn.hidden = !o.aceptar; }
+    if ('cancelar' in o) { cancelBtn.textContent = o.cancelar || ''; cancelBtn.hidden = !o.cancelar; }
+    btns.hidden = locked || (okBtn.hidden && cancelBtn.hidden); fields.hidden = !inputs.length || locked;
+    d.toggleAttribute('aria-busy', locked);
+    if (!locked && !btns.hidden && d.open) (okBtn.hidden ? cancelBtn : okBtn).focus();
+  };
+  set({ titulo, texto, aceptar, cancelar, peligro, bloqueado });
+  form.onsubmit = e => { e.preventDefault(); if (!locked) done(okVal()); };
+  cancelBtn.onclick = () => done(emptyVal());
+  d.addEventListener('cancel', e => { e.preventDefault(); if (!locked) done(emptyVal()); }); // Esc
+  d.addEventListener('click', e => { if (e.target === d && !locked) done(emptyVal()); });
+  const p = new Promise(resolve => d.addEventListener('close', () => {
+    d.remove(); if (origin?.isConnected) origin.focus();
+    resolve(result === undefined ? emptyVal() : result);
+  }, { once: true }));
+  document.body.append(d); d.showModal();
+  (inputs[0] || (btns.hidden ? null : cancelBtn.hidden ? okBtn : peligro ? cancelBtn : okBtn))?.focus();
+  inputs[0]?.select();
+  p.set = set; p.close = v => done(v === undefined ? emptyVal() : v);
+  return p;
+}
+const askConfirm = (text, { title = '¿Seguro?', ok = 'Aceptar' } = {}) => uiDialog({ titulo: title, texto: text, aceptar: ok, peligro: /^(Quitar|Borrar|Reiniciar)/.test(ok) });
 el('rooms-toggle').onclick = () => {
   const open = el('room-list').parentElement.classList.toggle('open');
   el('rooms-toggle').setAttribute('aria-expanded', open); el('rooms-toggle').textContent = open ? 'Salas ▴' : 'Salas ▾';
@@ -337,6 +376,7 @@ function drawRun() {
   drawExtra();
   el('history-info').textContent = room.summary ? 'Resumen guardado (' + time(room.summary.at) + ', ' + room.summary.text.length + ' caracteres).' : 'Sin resumen: los agentes reciben el historial completo.';
 }
+const openChips = new Set(); // fichas de agente expandidas (sobreviven al redibujo)
 function drawAgents() {
   const box = el('agents'); box.replaceChildren();
   el('agents-count').textContent = 'Agentes · ' + room.agents.length;
@@ -348,15 +388,22 @@ function drawAgents() {
     toggle.onclick = guard(() => api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, { active: !a.active }));
     const edit = h('button', { type: 'button', className: 'mini', textContent: 'Rol' });
     edit.onclick = guard(async () => {
-      const persona = prompt('Rol de ' + a.name + ':', a.persona); if (persona === null) return;
-      const model = prompt('Modelo (vacío = por defecto):', a.model); if (model === null) return;
-      await api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, { persona, model });
+      const v = await uiDialog({ titulo: 'Editar a ' + a.name, aceptar: 'Guardar', campos: [
+        { nombre: 'persona', etiqueta: 'Rol', valor: a.persona || '' },
+        { nombre: 'model', etiqueta: 'Modelo (vacío = por defecto)', valor: a.model || '' }] });
+      if (!v) return;
+      await api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, v);
     });
     const orch = h('button', { type: 'button', className: 'mini', textContent: a.role === 'orchestrator' ? 'Quitar ★' : '★', title: 'Orquestador' });
     orch.onclick = guard(() => api('PATCH', `/api/rooms/${room.id}/agents/${a.id}`, { role: a.role === 'orchestrator' ? 'member' : 'orchestrator' }));
     const del = h('button', { type: 'button', className: 'mini', textContent: '✕', title: 'Quitar de la sala' });
     del.onclick = guard(async () => { if (await askConfirm('Dejará de participar en la sala.', { title: '¿Quitar a ' + a.name + '?', ok: 'Quitar' })) await api('DELETE', `/api/rooms/${room.id}/agents/${a.id}`); });
     chip.dataset.id = a.id;
+    chip.setAttribute('aria-expanded', String(openChips.has(a.id)));
+    if (openChips.has(a.id)) chip.classList.add('open');
+    const flip = () => { const on = !openChips.has(a.id); on ? openChips.add(a.id) : openChips.delete(a.id); chip.classList.toggle('open', on); chip.setAttribute('aria-expanded', String(on)); };
+    chip.onclick = e => { if (!e.target.closest('button')) flip(); };
+    chip.onkeydown = e => { if (e.target === chip && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flip(); } };
     chip.append(h('span', { className: 'chip-actions' }, toggle, edit, orch, del));
     box.append(chip);
   }
@@ -960,21 +1007,22 @@ async function drawHistory() {
 // Reinicio del servidor: pide confirmación, espera el 202 y sondea /api/health hasta 20 s antes de recargar.
 el('restart-btn').onclick = async () => {
   const btn = el('restart-btn'), status = el('run-status');
-  if (btn.disabled || !confirm('¿Reiniciar el servidor para aplicar los cambios? La página se recargará sola.')) return;
+  if (btn.disabled || !await uiDialog({ titulo: '¿Reiniciar el servidor?', texto: 'Se aplican los cambios y la página se recargará sola.', aceptar: 'Reiniciar' })) return;
   let log = 'data/server.log';
   btn.disabled = true;
+  const dlg = uiDialog({ titulo: 'Reiniciando…', texto: 'Esperando a que el servidor vuelva a responder.', aceptar: null, cancelar: null, bloqueado: true });
   try { log = (await api('POST', '/api/restart', {})).log || log; }
-  catch (e) { btn.disabled = false; alert('No se pudo reiniciar: ' + e.message); return; }
+  catch (e) { btn.disabled = false; dlg.set({ titulo: 'No se pudo reiniciar', texto: e.message, bloqueado: false, aceptar: 'Cerrar', cancelar: null, peligro: true }); return; }
   status.textContent = 'Reiniciando…';
   source?.close(); globalSource?.close();
   const until = Date.now() + 20000;
   await new Promise(r => setTimeout(r, 800)); // da tiempo a que el proceso viejo suelte el puerto
   while (Date.now() < until) {
-    try { if ((await fetch('/api/health', { cache: 'no-store' })).ok) return location.reload(); } catch {}
+    try { if ((await fetch('/api/health', { cache: 'no-store' })).ok) { dlg.set({ titulo: 'Servidor listo', texto: 'Recargando…' }); return location.reload(); } } catch {}
     await new Promise(r => setTimeout(r, 500));
   }
   btn.disabled = false; status.textContent = '';
-  alert('El servidor no respondió en 20 s. Revisa el registro: ' + log);
+  dlg.set({ titulo: 'El servidor no respondió', texto: 'No volvió en 20 s. Revisa el registro: ' + log, bloqueado: false, aceptar: 'Cerrar', cancelar: null, peligro: true });
 };
 el('history-btn').onclick = () => { fillHistoryAgents(); drawHistory(); el('modal-history').showModal(); el('h-search').focus(); };
 el('h-search').oninput = () => { clearTimeout(histTimer); histTimer = setTimeout(drawHistory, 250); };

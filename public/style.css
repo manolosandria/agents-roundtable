@@ -17,7 +17,8 @@ main{display:flex;flex-direction:column;min-height:0}
 .agents{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .chip{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-left:4px solid #638773;border-radius:8px;padding:3px 6px;background:#fff}
 .chip.claude{border-left-color:#98601e}.chip.off{opacity:.5}.chip.orch{box-shadow:0 0 0 2px #e8d79c}.chip small{color:var(--muted)}
-.chip-actions{display:none;gap:2px}.chip:hover .chip-actions,.chip:focus-within .chip-actions{display:flex}
+.chip-actions{display:none;gap:2px}.chip.open .chip-actions{display:flex}
+select,#mode-select{cursor:pointer}.chip{cursor:pointer;transition:transform .15s ease,box-shadow .15s ease}.chip:hover{transform:scale(1.04)}.chip.open{cursor:default}
 .mini{padding:0 .35rem;font-size:.75rem}
 .extra-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.25rem}.extra-list li{display:flex;align-items:center;gap:.4rem}
 .extra-list code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.8rem}#extra-error:empty,#extra-ok:empty{display:none}#extra-ok{color:#2e8b57}.extra-list .none{opacity:.6;font-style:italic}
@@ -112,7 +113,7 @@ h2{font-size:.95rem;margin:0;display:flex;align-items:center;gap:6px}
 .check.small{font-size:.8rem;margin-top:8px;font-weight:500}
 dialog.modal{border:1px solid var(--line);border-radius:16px;padding:18px;background:var(--paper);color:var(--ink);width:min(420px,92vw);box-shadow:0 20px 60px rgba(0,0,0,.25)}
 dialog.modal.wide{width:min(760px,94vw);max-height:86dvh}dialog.modal::backdrop{background:rgba(25,44,38,.4)}
-dialog.modal h2{font-size:1.1rem}dialog.modal input,dialog.modal select,dialog.modal textarea{width:100%}dialog.modal .row.nowrap select{width:auto;flex:1}
+dialog.modal h2{font-size:1.1rem}dialog.modal input,dialog.modal select,dialog.modal textarea{width:100%}dialog.modal .check{justify-content:flex-start}dialog.modal .check input{width:auto;flex:none;margin:0;padding:0;accent-color:var(--accent)}dialog.modal .row.nowrap select{width:auto;flex:1}
 .h-list{display:flex;flex-direction:column;gap:6px;max-height:55dvh;overflow:auto}
 .h-item{display:grid;grid-template-columns:auto auto 1fr;gap:2px 8px;align-items:baseline;padding:6px 8px;border-left:3px solid #638773;border-radius:6px;background:#fff;font-size:.85rem}
 .h-item.human{border-color:#426a92}.h-item.approval{border-color:#e0a84a}.h-item.system{border-color:#bbb;color:var(--muted)}
@@ -211,7 +212,7 @@ button:active:not(:disabled){transform:translateY(1px);box-shadow:inset 0 2px 4p
 dialog.modal{background:linear-gradient(180deg,rgba(255,255,255,.93),rgba(226,246,252,.9));border:1px solid #fff;border-radius:22px;box-shadow:0 24px 70px rgba(10,60,90,.4),inset 0 1px 0 #fff;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 dialog.modal::backdrop{background:radial-gradient(circle at 50% 30%,rgba(120,200,240,.35),rgba(10,60,90,.5));-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 dialog.modal[open]{animation:pop .22s ease-out}@keyframes pop{from{opacity:0;transform:translateY(10px) scale(.97)}}
-dialog.confirm{width:min(380px,92vw)}.mc-text{margin:0;color:var(--muted);white-space:pre-wrap}
+dialog.confirm{width:min(380px,92vw)}.ui-dialog [hidden]{display:none!important}.mc-text{margin:0;color:var(--muted);white-space:pre-wrap}
 .h-item{background:var(--glass-strong);border-left-color:var(--accent2);border-radius:12px}
 .seg button:first-child{border-radius:999px 0 0 999px}.seg button:last-child{border-radius:0 999px 999px 0}.seg [aria-pressed=true]{background:linear-gradient(180deg,#d4eefa,#aee0f3);box-shadow:inset 0 2px 4px rgba(17,89,125,.25)}
 .rules th{border-bottom-color:var(--edge)}.rules td{border-bottom-color:rgba(169,207,224,.5)}
@@ -276,8 +277,8 @@ select{padding:0 .7rem}
 #agents-mode{flex:none;white-space:nowrap;font-size:.8rem;font-weight:600}
 .agents:not(.detail) .chip{padding:2px 10px}
 .agents:not(.detail) .chip small{display:none}
-.agents:not(.detail) .chip:hover small,.agents:not(.detail) .chip:focus-within small{display:inline}
-.agents:not(.detail) .chip:hover,.agents:not(.detail) .chip:focus-within{position:relative}
+.agents:not(.detail) .chip.open small{display:inline}
+.agents:not(.detail) .chip.open{position:relative}
 /* --- Tokens: una cifra grande al plegar, el resto al desplegar --- */
 #usage .u-cycle{display:none;width:100%;min-height:0;padding:2px 6px;margin:0;border:0;border-radius:10px;background:transparent;box-shadow:none;text-align:center;font:inherit;line-height:1.2;cursor:pointer}
 #usage .u-cycle:hover{background:rgba(255,255,255,.6)}
