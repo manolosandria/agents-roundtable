@@ -11,6 +11,13 @@ export const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024;
 const uploadLimit = type => type.startsWith('video/') ? MAX_VIDEO_UPLOAD : MAX_UPLOAD;
 const uploadMime = path => ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.webm': 'video/webm', '.pdf': 'application/pdf', '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json' })[extname(path).toLowerCase()] || 'application/octet-stream';
 const inside = (root, path) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep); };
+async function validateWorkspace(w) {
+  if (typeof w !== 'string' || !isAbsolute(w.trim()) || w.trim().length > 400) throw fail(400, 'La carpeta debe ser una ruta absoluta.');
+  w = w.trim();
+  if (!WORKSPACE_PATH.test(w)) throw fail(400, 'La carpeta no puede contener " & | < > ^ % !');
+  if (!(await stat(w).catch(() => null))?.isDirectory()) throw fail(400, 'La carpeta no existe.');
+  return w;
+}
 // Solo el último segmento, sin caracteres reservados de Windows ni nombres de dispositivo.
 export function safeName(name, maxLength = 100) {
   let n = String(name ?? '').split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, maxLength);
@@ -145,7 +152,7 @@ export class Store {
   // defaultWorkspace: carpeta de trabajo de las salas sin carpeta propia (la raíz del proyecto, calculada al arrancar).
   constructor(file, { real = false, codex = {}, notify = () => {}, profilesDir = '', defaultWorkspace = '', uploadsDir = '', archiveDir = '' } = {}) {
     Object.assign(this, { file, real, codex, notifyHook: notify, profilesDir, defaultWorkspace, uploadsDir, archiveDir });
-    this.rooms = new Map(); this.runs = new Map(); this.listeners = new Map();
+    this.rooms = new Map(); this.projects = new Map(); this.runs = new Map(); this.listeners = new Map();
     this.maintenance = new Set();
     this.saving = null; this.dirty = false;
     this.cliQueue = Promise.resolve();   // una llamada a CLI a la vez entre todas las salas
@@ -154,6 +161,7 @@ export class Store {
     if (!this.file) return;
     try {
       const data = JSON.parse(await readFile(this.file, 'utf8'));
+      for (const p of data.projects || []) this.projects.set(p.id, { id: p.id, name: p.name, workspace: p.workspace });
       for (const r of data.rooms || []) {
         const room = { ...this.blank(), ...r };
         if (!room.sessions || typeof room.sessions !== 'object' || Array.isArray(room.sessions)) room.sessions = {};
@@ -175,7 +183,7 @@ export class Store {
         this.dirty = false;
         await mkdir(dirname(this.file), { recursive: true });
         const tmp = this.file + '.tmp';
-        await writeFile(tmp, JSON.stringify({ rooms: [...this.rooms.values()] }, null, 1));
+        await writeFile(tmp, JSON.stringify({ rooms: [...this.rooms.values()], projects: [...this.projects.values()] }, null, 1));
         await rename(tmp, this.file);
       }
     })().catch(e => console.error('No pude guardar:', e.message)).finally(() => { this.saving = null; });
@@ -189,7 +197,30 @@ export class Store {
   touch(r) { r.updatedAt = Date.now(); this.save(); }
   changed(r) { this.touch(r); this.emit(r.id, { type: 'room', room: this.view(r) }); }
 
-  createRoom({ name, preset = true, orchestrator = 'claude', team = 'preset' } = {}) {
+  project(id) { const p = this.projects.get(id); if (!p) throw fail(404, 'Proyecto no encontrado.'); return p; }
+  async createProject(input) {
+    const values = await this.projectValues(input);
+    const p = { id: randomUUID(), ...values };
+    this.projects.set(p.id, p); this.save(); return p;
+  }
+  async updateProject(id, input) {
+    const p = this.project(id);
+    const values = await this.projectValues(input, p);
+    Object.assign(p, values); this.save(); return p;
+  }
+  async projectValues(input, previous = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail(400, 'Proyecto inválido.');
+    const name = Object.hasOwn(input, 'name') ? input.name : previous.name;
+    if (typeof name !== 'string' || !name.trim()) throw fail(400, 'Nombre de proyecto vacío o inválido.');
+    const workspace = await validateWorkspace(Object.hasOwn(input, 'workspace') ? input.workspace : previous.workspace);
+    return { name: name.trim(), workspace };
+  }
+  async createRoomFromProject({ projectId, ...options } = {}) {
+    if (projectId !== undefined && typeof projectId !== 'string') throw fail(400, 'projectId debe ser una cadena.');
+    const workspace = projectId?.trim() ? await validateWorkspace(this.project(projectId.trim()).workspace) : '';
+    return this.createRoom(options, workspace);
+  }
+  createRoom({ name, preset = true, orchestrator = 'claude', team = 'preset' } = {}, workspace = '') {
     if (typeof orchestrator !== 'string' || (orchestrator !== 'random' && !Object.hasOwn(ENGINES, orchestrator))) throw fail(400, 'Motor de orquestador invalido.');
     if (team !== 'auto' && team !== 'preset') throw fail(400, 'Equipo inválido.');
     if (orchestrator === 'random') {
@@ -197,7 +228,7 @@ export class Store {
       orchestrator = engines[Math.floor(Math.random() * engines.length)];
     }
     name = String(name ?? '').trim().slice(0, 60) || 'Sala ' + (this.rooms.size + 1);
-    const r = { id: randomUUID(), name, createdAt: Date.now(), updatedAt: Date.now(), ...this.blank() };
+    const r = { id: randomUUID(), name, createdAt: Date.now(), updatedAt: Date.now(), ...this.blank(), workspace };
     if (preset) {
       r.agents.push({ id: randomUUID(), name: 'Orquestador', engine: orchestrator, model: orchestrator === 'codex' ? this.codex.model || '' : '', effort: orchestrator === 'codex' ? this.codex.effort || '' : '', role: 'orchestrator', active: true,
         persona: 'Coordinas la mesa: repartes el trabajo, resuelves dudas menores de los demás sin molestar a la persona, decides el siguiente paso y cierras con un resumen breve.' });
@@ -268,12 +299,7 @@ export class Store {
     }
     if ('workspace' in input) {
       const w = String(input.workspace ?? '').trim();
-      if (w) {
-        if (!isAbsolute(w) || w.length > 400) throw fail(400, 'La carpeta debe ser una ruta absoluta.');
-        if (!WORKSPACE_PATH.test(w)) throw fail(400, 'La carpeta no puede contener " & | < > ^ % !');
-        const s = await stat(w).catch(() => null);
-        if (!s?.isDirectory()) throw fail(400, 'La carpeta no existe.');
-      }
+      if (w) await validateWorkspace(w);
       r.workspace = w;
     }
     if (folders) r.extraFolders = folders;

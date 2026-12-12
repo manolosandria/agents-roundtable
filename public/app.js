@@ -748,12 +748,102 @@ el('s-extra').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ad
 el('s-extra').oninput = () => { el('extra-error').textContent = ''; };
 
 // --- acciones ------------------------------------------------------------
-el('new-room-btn').onclick = () => { el('new-room-name').value = ''; el('new-room-orch').value = 'claude'; document.querySelector('input[name="new-room-team"][value="auto"]').checked = true; el('modal-room').showModal(); el('new-room-name').focus(); };
-el('new-room').onsubmit = guard(async e => {
+// --- proyectos -----------------------------------------------------------
+let projects = [];
+const loadProjects = async () => { const l = await api('GET', '/api/projects'); projects = Array.isArray(l) ? l : []; return projects; };
+function showProjectPath() {
+  const p = projects.find(x => x.id === el('new-room-project').value);
+  el('new-room-path').textContent = p ? 'Ruta: ' + p.workspace : 'Se usa la carpeta predeterminada de la app.';
+}
+function fillProjectSelect(keep) {
+  const sel = el('new-room-project');
+  sel.replaceChildren(h('option', { value: '', textContent: 'Carpeta predeterminada' }), ...projects.map(p => h('option', { value: p.id, textContent: p.name })));
+  sel.value = projects.some(p => p.id === keep) ? keep : '';
+  showProjectPath();
+}
+el('new-room-project').onchange = showProjectPath;
+let creatingRoom = false;
+// Crear queda bloqueado mientras carga el catálogo y si la carga falla (no se usa un catálogo obsoleto); «Reintentar» recarga.
+let catalogSeq = 0;
+async function loadRoomCatalog() {
+  const seq = ++catalogSeq;
+  el('new-room-error').textContent = ''; el('new-room-retry').hidden = true; el('new-room-submit').disabled = true;
+  el('new-room-project').disabled = true; el('new-room-path').textContent = 'Cargando proyectos…';
+  try {
+    await loadProjects();
+    if (seq !== catalogSeq) return;
+    el('new-room-project').disabled = false; fillProjectSelect(el('new-room-project').value);
+    el('new-room-submit').disabled = creatingRoom;
+  } catch (e) {
+    if (seq !== catalogSeq) return;
+    fillProjectSelect(''); el('new-room-project').disabled = true;
+    el('new-room-path').textContent = 'Catálogo de proyectos no disponible.';
+    el('new-room-error').textContent = 'No se pudieron cargar los proyectos: ' + e.message;
+    el('new-room-retry').hidden = false;
+  }
+}
+el('new-room-retry').onclick = loadRoomCatalog;
+el('new-room-btn').onclick = () => {
+  el('new-room-name').value = ''; el('new-room-orch').value = 'claude';
+  document.querySelector('input[name="new-room-team"][value="auto"]').checked = true;
+  projects = []; fillProjectSelect('');
+  el('modal-room').showModal(); el('new-room-name').focus();
+  loadRoomCatalog();
+};
+el('new-room').onsubmit = async e => {
   e.preventDefault();
-  const r = await api('POST', '/api/rooms', { name: el('new-room-name').value, orchestrator: el('new-room-orch').value, team: document.querySelector('input[name="new-room-team"]:checked').value });
-  el('modal-room').close(); await openRoom(r.id);
-});
+  if (creatingRoom || el('new-room-submit').disabled) return;
+  creatingRoom = true; el('new-room-submit').disabled = true; el('new-room-error').textContent = '';
+  try {
+    const projectId = el('new-room-project').value;
+    const r = await api('POST', '/api/rooms', { name: el('new-room-name').value, orchestrator: el('new-room-orch').value, team: document.querySelector('input[name="new-room-team"]:checked').value, ...(projectId ? { projectId } : {}) });
+    el('modal-room').close(); await openRoom(r.id);
+  } catch (err) { el('new-room-error').textContent = err.message; } // el diálogo sigue abierto
+  finally { creatingRoom = false; el('new-room-submit').disabled = false; } // solo se pudo enviar con el catálogo cargado
+};
+// Administración global: añadir y editar (sin borrar). Disponible aunque no haya sala abierta.
+let editingProject = null, savingProject = false;
+function resetProjectForm() {
+  editingProject = null; el('proj-name').value = ''; el('proj-path').value = ''; el('proj-error').textContent = '';
+  el('proj-form-title').textContent = 'Añadir proyecto'; el('proj-submit').textContent = 'Añadir'; el('proj-cancel').hidden = true;
+}
+function drawProjects() {
+  const ul = el('proj-list');
+  if (!projects.length) return ul.replaceChildren(h('li', { className: 'caption', textContent: 'Aún no hay proyectos.' }));
+  ul.replaceChildren(...projects.map(p => {
+    const b = h('button', { type: 'button', textContent: 'Editar', ariaLabel: 'Editar ' + p.name });
+    b.disabled = savingProject;
+    b.onclick = () => {
+      if (savingProject) return;
+      editingProject = p.id; el('proj-name').value = p.name; el('proj-path').value = p.workspace; el('proj-error').textContent = '';
+      el('proj-form-title').textContent = 'Editar proyecto'; el('proj-submit').textContent = 'Guardar'; el('proj-cancel').hidden = false; el('proj-name').focus();
+    };
+    return h('li', { className: 'proj-item' }, h('div', { className: 'proj-info' }, h('b', { textContent: p.name }), h('span', { className: 'caption path', textContent: p.workspace })), b);
+  }));
+}
+el('projects-btn').onclick = async () => {
+  resetProjectForm(); drawProjects(); el('modal-projects').showModal();
+  try { await loadProjects(); drawProjects(); } catch (e) { el('proj-error').textContent = 'No se pudo cargar el catálogo: ' + e.message; }
+};
+el('proj-cancel').onclick = () => { if (!savingProject) resetProjectForm(); };
+function setSavingProject(on) {
+  savingProject = on; el('proj-submit').disabled = on; el('proj-cancel').disabled = on;
+  el('proj-list').querySelectorAll('button').forEach(b => { b.disabled = on; });
+}
+el('proj-form').onsubmit = async e => {
+  e.preventDefault();
+  if (savingProject) return;
+  setSavingProject(true); el('proj-error').textContent = '';
+  let saved;
+  try {
+    const body = { name: el('proj-name').value.trim(), workspace: el('proj-path').value.trim() };
+    saved = await api(editingProject ? 'PATCH' : 'POST', editingProject ? '/api/projects/' + encodeURIComponent(editingProject) : '/api/projects', body);
+  } catch (err) { el('proj-error').textContent = err.message; setSavingProject(false); return; } // conserva lo escrito
+  // Guardado confirmado: se aplica la respuesta y se limpia el formulario antes de cualquier recarga.
+  if (saved && saved.id) projects = projects.some(x => x.id === saved.id) ? projects.map(x => x.id === saved.id ? saved : x) : [...projects, saved];
+  resetProjectForm(); setSavingProject(false); drawProjects();
+  try { await loadProjects(); drawProjects(); } catch (err) { el('proj-error').textContent = 'Guardado, pero no se pudo refrescar el catálogo: ' + err.message; }
+};
 // Renombrar en el sitio: Enter o salir del campo guarda, Esc cancela; vacío o igual deja el nombre anterior.
 // En la lista se sustituye el botón entero (un <input> dentro de un <button> no recibe bien las teclas).
 function renameRoom(r, node, replace) {

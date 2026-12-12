@@ -60,6 +60,9 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
       return { status: 202, body: { ok: true, log: restart.log } };
     }],
     ['GET', /^\/api\/usage$/, () => store.usageOverview()],
+    ['GET', /^\/api\/projects$/, () => [...store.projects.values()]],
+    ['POST', /^\/api\/projects$/, (_, b) => store.createProject(b)],
+    ['PATCH', /^\/api\/projects\/([\w-]+)$/, ([id], b) => store.updateProject(id, b)],
     ['GET', /^\/api\/rooms\/([\w-]+)\/rules$/, ([id]) => store.rules(store.room(id))],
     ['PATCH', /^\/api\/rooms\/([\w-]+)\/rules$/, ([id], b) => store.updateRules(id, b)],
     ['DELETE', /^\/api\/rooms\/([\w-]+)\/rules\/denied-legacy$/, ([id]) => store.removeLegacyDeniedRules(id)],
@@ -67,12 +70,12 @@ export async function createApp({ real = false, port = 3871, dataFile = null, no
     ['GET', /^\/api\/limits$/, () => limits.value],
     ['GET', /^\/api\/config$/, () => ({ real, codex, engines: ENGINES, efforts: EFFORTS, tools: TOOL_LEVELS, safeBash: SAFE_BASH, hardDeny: HARD_DENY, platform: process.platform })],
     ['GET', /^\/api\/rooms$/, () => [...store.rooms.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(r => store.summary(r))],
-    ['POST', /^\/api\/rooms$/, (_, b) => {
+    ['POST', /^\/api\/rooms$/, async (_, b) => {
       for (const key of ['name', 'orchestrator', 'team']) {
         if (key in b && typeof b[key] !== 'string') throw fail(400, key === 'orchestrator' ? 'Motor de orquestador invalido.' : 'Tipo inválido para ' + key + '.');
       }
       if ('preset' in b && typeof b.preset !== 'boolean') throw fail(400, 'preset debe ser true o false.');
-      return store.view(store.createRoom({ name: b.name, preset: b.preset, orchestrator: b.orchestrator, team: b.team }));
+      return store.view(await store.createRoomFromProject({ name: b.name, preset: b.preset, orchestrator: b.orchestrator, team: b.team, projectId: b.projectId }));
     }],
     ['GET', /^\/api\/rooms\/([\w-]+)$/, ([id]) => store.view(store.room(id))],
     ['PATCH', /^\/api\/rooms\/([\w-]+)$/, async ([id], b) => store.view(await store.updateRoom(id, b))],

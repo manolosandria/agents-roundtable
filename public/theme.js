@@ -3,6 +3,6 @@
   var d = document.documentElement, g = function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } };
   var p = g('mesa-palette'), b = g('mesa-bg'), a = g('mesa-anim');
   d.dataset.palette = /^(cielo|menta|atardecer|noche)$/.test(p) ? p : 'cielo';
-  d.dataset.bg = /^(burbujas|burbujas-plus|olas|ondas|plantas)$/.test(b) ? b : 'burbujas';
+  d.dataset.bg = /^(burbujas|burbujas-plus|burbujas-subida|burbujas-flotantes|olas|ondas|plantas)$/.test(b) ? b : 'burbujas';
   d.dataset.anim = a === 'on' || a === 'off' ? a : (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'on');
 })();
