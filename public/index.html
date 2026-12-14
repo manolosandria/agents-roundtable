@@ -1,38 +1,83 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mesa de Agentes</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mesa de Agentes</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
 <body>
+<div id="bg-deco" aria-hidden="true">
+  <i class="bb b1"></i><i class="bb b2"></i>
+  <i class="bb b3 plus"></i><i class="bb b4 plus"></i><i class="bb b5 plus"></i><i class="bb b6 plus"></i><i class="bb b7 plus"></i><i class="bb b8 plus"></i>
+  <div class="dyn"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <svg class="wv wv1"viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 60 Q150 10 300 60 T600 60 T900 60 T1200 60 V120 H0Z"/></svg>
+  <svg class="wv wv2" viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 70 Q150 20 300 70 T600 70 T900 70 T1200 70 V120 H0Z"/></svg>
+  <svg class="wv wv3" viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 80 Q150 40 300 80 T600 80 T900 80 T1200 80 V120 H0Z"/></svg>
+  <div class="rg rg1"></div><div class="rg rg2"></div>
+  <svg class="pl pl1" viewBox="0 0 200 260"><g><path d="M10 260 C20 160 60 80 150 10 C140 90 100 170 10 260Z"/><path d="M10 260 C60 190 40 120 -10 90 C0 150 -10 200 10 260Z"/><path d="M20 250 C80 220 130 150 190 140 C150 200 100 240 20 250Z"/></g></svg>
+  <svg class="pl pl2" viewBox="0 0 200 260"><g><path d="M190 260 C180 160 140 80 50 10 C60 90 100 170 190 260Z"/><path d="M190 260 C140 190 160 120 210 90 C200 150 210 200 190 260Z"/><path d="M180 250 C120 220 70 150 10 140 C50 200 100 240 180 250Z"/></g></svg>
+</div>
 <div class="shell">
   <aside class="rooms">
     <div class="rooms-bar"><b id="rooms-current">Salas</b><button type="button" id="rooms-toggle" aria-expanded="false" aria-controls="room-list">Salas ▾</button></div>
-    <p class="eyebrow">MESA DE AGENTES</p>
-    <span id="mode" class="badge">Comprobando…</span>
-    <form id="new-room" class="row"><input id="new-room-name" maxlength="60" placeholder="Nueva sala"><button>+</button></form>
-    <nav id="room-list"></nav>
+    <p class="eyebrow">MESA DE AGENTES <span id="mode" class="badge" hidden></span></p>
+    <div class="section-head fold-head" data-fold-head="rooms"><button type="button" class="fold-btn" aria-controls="room-list"><span class="chev" aria-hidden="true"></span><span class="eyebrow">SALAS</span></button><button type="button" id="new-room-btn" class="icon-btn" title="Nueva sala" aria-label="Nueva sala"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+    <nav id="room-list" class="fold-body"></nav>
     <section id="usage" class="usage" aria-label="Consumo de tokens de la sala" hidden>
-      <p class="eyebrow">TOKENS</p>
-      <div class="donut-wrap">
-        <svg viewBox="0 0 42 42" class="donut" aria-hidden="true"><circle cx="21" cy="21" r="15.9155" class="donut-bg"/><circle id="usage-arc" cx="21" cy="21" r="15.9155" class="donut-arc" stroke-dasharray="0 100" stroke-dashoffset="25"/></svg>
-        <b id="usage-pct" class="donut-pct"></b>
+      <div id="usage-tip" class="usage-tip" popover="manual" role="tooltip"></div>
+      <div id="row-tip" class="usage-tip" popover="manual" role="tooltip"></div>      <div class="section-head fold-head" data-fold-head="usage"><button type="button" class="fold-btn" id="usage-fold" aria-controls="usage-body" aria-describedby="usage-tip"><span class="chev" aria-hidden="true"></span><span class="eyebrow">TOKENS</span><span id="usage-warn" class="warn-dot" hidden role="img" aria-label="Algún agente tiene consumo anómalo"></span></button><span class="info"><button type="button" class="info-btn" aria-label="Qué significan estas cifras" aria-expanded="false">i</button><span class="info-text" role="note">Sesión: lo gastado desde el último reinicio del historial. Coste: a precio de API, como referencia (con suscripción no es una factura). Entrada/llamada: media de contexto enviado por llamada; si se mantiene estable, la sala está sana. La caché se cuenta aparte porque cuesta mucho menos.</span></span></div>
+      <button type="button" id="u-cycle" class="u-cycle" aria-label="Pulsa para cambiar de valor"><b id="u-cycle-val">—</b><small id="u-cycle-lbl">sesión</small></button>
+      <div id="usage-body" class="fold-body">
+        <div class="stats" id="u-stats">
+          <button type="button" class="stat" data-num="1"><b id="u-session">—</b><small>sesión</small></button>
+          <button type="button" class="stat" data-num="1"><b id="u-cost">—</b><small>coste</small></button>
+          <button type="button" class="stat" data-num="1"><b id="u-avg">—</b><small>entrada/llamada</small></button>
+        </div>
       </div>
-      <p id="usage-sum" class="caption"></p>
-      <ul id="usage-agents" class="usage-agents"></ul>
+      <div id="u-budget" class="budget" hidden><i class="bar"><b id="usage-arc"></b></i><span id="usage-pct"></span></div>
+      <div id="usage-body2" class="fold-body2">
+        <p id="usage-sum" class="caption small"></p>
+        <ul id="usage-agents" class="usage-agents"></ul>
+      </div>
     </section>
-    <section id="limits" class="limits" aria-label="Límites de cuenta (exterior: 5 h, interior: semanal)" hidden>
-      <p class="eyebrow">LÍMITES DE CUENTA</p>
-      <figure id="lim-claude" class="lim"></figure>
-      <p class="caption lim-key">Exterior: 5 h · interior: semana</p>
-      <p class="caption lim-key">Codex no informa de sus límites en este modo.</p>
+    <section id="all-usage" class="usage" aria-label="Consumo por sala" hidden>
+      <div class="section-head"><span class="eyebrow">CONSUMO POR SALA</span><span class="info"><button type="button" class="info-btn" aria-label="Qué muestra este bloque" aria-expanded="false">i</button><span class="info-text" role="note">Sesión, coste y entrada media por llamada de cada sala, para vigilar otras salas mientras trabajas en ellas. Se actualiza cada pocos segundos; la sala en marcha se resalta.</span></span></div>
+      <ul id="all-usage-list" class="usage-agents"></ul>
     </section>
+    <section id="limits" class="limits" aria-label="Límites de cuenta" hidden>
+      <div class="section-head"><span class="eyebrow">LÍMITES</span><span class="info"><button type="button" class="info-btn" aria-label="Qué son los límites" aria-expanded="false">i</button><span class="info-text" role="note">Uso de tu cuenta en la ventana de 5 horas y en la semanal. Solo se muestran las ventanas medidas; Codex no informa de sus límites en este modo.</span></span></div>
+      <div id="lim-list" class="lim-list"></div>
+    </section>
+    <button type="button" id="projects-btn" class="quiet">Proyectos…</button>
     <button type="button" id="enable-notif" class="quiet" hidden>Activar avisos del navegador</button>
   </aside>
 
   <main id="room" hidden>
+    <div id="look-pop" class="look-pop" popover="auto" role="dialog" aria-label="Apariencia">
+      <fieldset><legend>Paleta</legend>
+        <label><input type="radio" name="look-palette" value="cielo"><i class="sw" data-p="cielo"></i>Cielo</label>
+        <label><input type="radio" name="look-palette" value="menta"><i class="sw" data-p="menta"></i>Menta</label>
+        <label><input type="radio" name="look-palette" value="atardecer"><i class="sw" data-p="atardecer"></i>Atardecer</label>
+        <label><input type="radio" name="look-palette" value="noche"><i class="sw" data-p="noche"></i>Noche</label></fieldset>
+      <fieldset><legend>Fondo</legend>
+        <label><input type="radio" name="look-bg" value="burbujas"><i class="sw bgsw" data-b="burbujas"></i>Burbujas</label>
+        <label><input type="radio" name="look-bg" value="burbujas-plus"><i class="sw bgsw" data-b="burbujas-plus"></i>Burbujas plus</label>
+        <label><input type="radio" name="look-bg" value="burbujas-subida"><i class="sw bgsw" data-b="burbujas-subida"></i>Burbujas ascendentes</label>
+        <label><input type="radio" name="look-bg" value="burbujas-flotantes"><i class="sw bgsw" data-b="burbujas-flotantes"></i>Burbujas flotantes</label>
+        <label><input type="radio" name="look-bg" value="olas"><i class="sw bgsw" data-b="olas"></i>Olas</label>
+        <label><input type="radio" name="look-bg" value="ondas"><i class="sw bgsw" data-b="ondas"></i>Ondas</label>
+        <label><input type="radio" name="look-bg" value="plantas"><i class="sw bgsw" data-b="plantas"></i>Plantas</label></fieldset>
+      <label class="look-anim"><input type="checkbox" id="look-anim">Animaciones</label>
+    </div>
     <header class="top">
       <h1 id="room-name" title="Doble clic para renombrar"></h1>
       <span id="run-status" class="caption" role="status"></span>
+      <span class="spacer"></span>
+      <button type="button" id="history-btn" class="icon-btn" title="Historial" aria-label="Historial">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      </button>
+      <button type="button" id="restart-btn" class="icon-btn" title="Reiniciar servidor (aplica cambios del código)" aria-label="Reiniciar servidor">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>
+      </button>
+      <button type="button" id="agent-btn" class="icon-btn" title="Añadir agente" aria-label="Añadir agente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     </header>
-    <div id="agents" class="agents"></div>
+    <div class="agents-row"><button type="button" id="agents-mode" class="fold-btn" aria-expanded="false" aria-label="Mostrar u ocultar el detalle de los agentes"><span class="chev" aria-hidden="true"></span><span id="agents-count">Agentes</span></button><div id="agents" class="agents"></div></div>
 
     <section id="timeline" class="timeline" role="log" aria-label="Conversación"></section>
 
@@ -45,7 +90,7 @@
           <option value="once">Una vuelta (cada uno una vez)</option>
           <option value="note">Solo anotar</option>
         </select>
-        <button type="button" id="attach-btn" title="Adjuntar archivos o imágenes (también puedes pegar o arrastrar)" aria-label="Adjuntar">📎</button><input type="file" id="attach-input" multiple hidden>
+        <button type="button" id="attach-btn" class="icon-btn" title="Adjuntar archivos o imágenes (también puedes pegar o arrastrar)" aria-label="Adjuntar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button><input type="file" id="attach-input" multiple hidden>
         <button id="send" type="submit">Enviar</button>
         <button type="button" id="stop" hidden>Detener</button>
         <span class="spacer"></span>
@@ -55,55 +100,159 @@
   </main>
 
   <aside id="side" class="side" hidden>
-    <div class="tabs" role="tablist" aria-label="Panel de la sala">
-      <button type="button" role="tab" id="tab-approvals" data-tab="approvals" aria-selected="true" aria-controls="panel-approvals">Aprobaciones <span id="pending-count" class="pill" hidden></span></button>
-      <button type="button" role="tab" id="tab-agents" data-tab="agents" aria-selected="false" aria-controls="panel-agents">Agentes</button>
-      <button type="button" role="tab" id="tab-room" data-tab="room" aria-selected="false" aria-controls="panel-room">Sala</button>
-      <button type="button" role="tab" id="tab-log" data-tab="log" aria-selected="false" aria-controls="panel-log">Bitácora</button>
-    </div>
-    <section class="panel" id="panel-approvals" role="tabpanel" aria-labelledby="tab-approvals"><div id="approvals"></div></section>
-    <section class="panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
-      <form id="add-agent" class="stack">
-        <div class="row"><input id="a-name" maxlength="24" placeholder="Nombre" required><select id="a-engine"></select></div>
-        <div class="row"><input id="a-model" maxlength="64" placeholder="Modelo (vacío = por defecto)"><select id="a-effort"></select></div>
-        <textarea id="a-persona" rows="2" maxlength="1500" placeholder="Rol: p. ej. crítico de seguridad, revisa riesgos"></textarea>
-        <label class="check"><input type="checkbox" id="a-orch"> Orquestador</label>
-        <button>Añadir agente</button>
-      </form>
+    <section class="block" id="panel-approvals" aria-labelledby="approvals-title">
+      <div class="section-head fold-head" data-fold-head="approvals"><h2 id="approvals-title"><button type="button" class="fold-btn" aria-controls="approvals"><span class="chev" aria-hidden="true"></span>Aprobaciones <span id="pending-count" class="pill" hidden></span></button></h2><span class="info"><button type="button" class="info-btn" aria-label="Qué son las aprobaciones" aria-expanded="false">i</button><span class="info-text" role="note">Lo que un agente quiere hacer y requiere tu permiso. Tu decisión vale para su siguiente turno. Las decisiones pasadas están en Historial.</span></span></div>
+      <div id="approvals" class="fold-body"></div>
     </section>
-    <section class="panel" id="panel-room" role="tabpanel" aria-labelledby="tab-room" hidden>
-      <form id="room-settings" class="stack">
-        <label>Carpeta del proyecto<input id="s-workspace" placeholder="C:\ruta\al\proyecto (vacío = raíz de la app)"></label>
-        <p class="caption">Es la carpeta donde trabajan los agentes de esta sala: ahí leen y editan. Vacía = la propia app (Mesa de Agentes). Para trabajar en otro proyecto, crea otra sala con su ruta.</p>
-        <div class="stack" id="extra-box">
-          <span>Carpetas adicionales (máx. 5)</span>
+
+    <section class="block" id="panel-room" aria-labelledby="room-title">
+      <div class="section-head fold-head" data-fold-head="room"><h2 id="room-title"><button type="button" class="fold-btn" aria-controls="room-settings"><span class="chev" aria-hidden="true"></span>Sala</button></h2>
+        <span class="head-btns"><button type="button" id="look-btn" class="icon-btn" aria-label="Apariencia" aria-haspopup="dialog" aria-expanded="false" title="Apariencia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.8 0-1.2-1-1.4-1-2.5 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg></button>
+        <button type="button" id="rules-btn" class="chip-btn" title="Reglas de permisos">Reglas</button></span></div>
+      <form id="room-settings" class="stack fold-body">
+        <div class="field"><div class="lbl"><label for="s-workspace">Carpeta del proyecto</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Donde trabajan los agentes: ahí leen y editan. Vacía = la propia app. Para otro proyecto, crea otra sala con su ruta.</span></span></div>
+          <input id="s-workspace" placeholder="vacío = raíz de la app"></div>
+
+        <div class="field" id="extra-box"><div class="lbl"><span>Carpetas adicionales</span><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Máximo 5. Los agentes leen y editan también aquí, con el mismo nivel de herramientas. Se guardan al añadir o quitar; no se pueden cambiar con la sala en marcha.</span></span></div>
           <ul id="extra-list" class="extra-list"></ul>
-          <div class="row"><input id="s-extra" placeholder="C:\ruta\a\otra\carpeta" aria-label="Nueva carpeta adicional"><button type="button" id="add-extra">Añadir</button></div>
+          <div class="row nowrap"><input id="s-extra" placeholder="C:\otra\carpeta" aria-label="Nueva carpeta adicional"><button type="button" id="add-extra" class="icon-btn small" title="Añadir carpeta" aria-label="Añadir carpeta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
           <p id="extra-error" class="caption warn" role="alert"></p>
           <p id="extra-ok" class="caption" role="status"></p>
-          <p class="caption">Los agentes pueden leer y editar también aquí, con el mismo nivel de herramientas. Se guardan al añadir o quitar; no se pueden cambiar con la sala en marcha.</p>
         </div>
-        <label>Herramientas<select id="s-tools"><option value="none">Ninguna (solo conversación)</option><option value="read">Leer la carpeta</option><option value="write">Leer y editar la carpeta</option></select></label>
-        <p id="tools-info" class="caption"></p>
-        <label class="check"><input type="checkbox" id="s-network"> Dar red a Codex (salir a internet)</label>
-        <p id="network-info" class="caption"></p>
-        <label>Tope de turnos por mensaje<input id="s-turns" type="number" min="1" max="30"></label>
-        <label>Presupuesto de tokens<input id="s-budget" type="number" min="1" step="1"></label>
-        <p class="caption">Solo cuenta entrada sin caché + salida. Es una referencia de la sala: las CLI no informan del saldo real de tu cuenta.</p>
-        <label>Perfil de cuentas<input id="s-profile" maxlength="24" placeholder="vacío = tus sesiones globales"></label>
-        <p id="profile-info" class="caption"></p>
-        <label class="check"><input type="checkbox" id="s-notify"> Notificarme cuando me necesiten</label>
-        <label>Reglas aprobadas (Claude), una por línea<textarea id="s-allow" rows="3" placeholder="Bash(npm run build:*)"></textarea></label>
-        <label>Siempre pasan por mí: «Etiqueta | patrón regex», una por línea<textarea id="s-sensitive" rows="6"></textarea></label>
-        <button>Guardar sala</button>
-        <p id="history-info" class="caption"></p>
-        <button type="button" id="compact-history">Comprimir historial</button>
-        <label class="check"><input type="checkbox" id="keep-summary" checked> Conservar resumen al reiniciar</label>
-        <button type="button" id="reset-history" class="danger">Reiniciar historial</button>
-        <button type="button" id="delete-room" class="danger">Borrar sala</button>
+
+        <div class="field"><div class="lbl"><label for="s-tools">Herramientas</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" id="tools-info" role="note"></span></span></div>
+          <select id="s-tools"><option value="none">Ninguna (solo conversación)</option><option value="read">Leer la carpeta</option><option value="write">Leer y editar la carpeta</option></select></div>
+
+        <div class="lbl check-row"><label class="check"><input type="checkbox" id="s-network"> Red para Codex</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" id="network-info" role="note"></span></span></div>
+
+        <div class="lbl"><label for="s-turns">Tope de turnos</label><input id="s-turns" class="num" type="number" min="1" max="30"></div>
+
+        <div class="lbl check-row"><label class="check"><input type="checkbox" id="s-notify"> Avisarme cuando me necesiten</label></div>
+
+        <details class="advanced">
+          <summary>Avanzado</summary>
+          <div class="stack">
+            <div class="field"><div class="lbl"><label for="s-budget">Presupuesto de tokens</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Opcional. Solo es una referencia para ver el porcentaje gastado (entrada sin caché + salida); no limita nada. Las CLI no informan del saldo real de tu cuenta.</span></span></div>
+              <input id="s-budget" type="number" min="1" step="1" placeholder="sin límite"></div>
+            <div class="field"><div class="lbl"><label for="s-profile">Perfil de cuentas</label><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" id="profile-info" role="note"></span></span></div>
+              <input id="s-profile" maxlength="24" placeholder="vacío = tus sesiones globales"></div>
+          </div>
+        </details>
+        <button class="primary">Guardar sala</button>
       </form>
     </section>
-    <section class="panel" id="panel-log" role="tabpanel" aria-labelledby="tab-log" hidden><div id="log" class="log"></div></section>
+
+    <section class="block" id="panel-history" aria-labelledby="hist-title">
+      <div class="section-head fold-head" data-fold-head="hist"><h2 id="hist-title"><button type="button" class="fold-btn" aria-controls="hist-body"><span class="chev" aria-hidden="true"></span>Historial del chat</button></h2><span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" id="history-info" role="note"></span></span></div>
+      <div id="hist-body" class="fold-body">
+      <div class="row equal">
+        <button type="button" id="compact-history">Comprimir</button>
+        <button type="button" id="reset-history" class="danger">Reiniciar</button>
+        <button type="button" id="delete-room" class="danger">Borrar sala</button>
+      </div>
+      <label class="check small"><input type="checkbox" id="keep-summary" checked> Conservar resumen al reiniciar</label>
+      </div>
+    </section>
+
+    <section class="block" id="panel-files" aria-labelledby="files-title">
+      <div class="section-head fold-head"><h2 id="files-title"><button type="button" class="fold-btn" id="files-fold" aria-expanded="true" aria-controls="files-body"><span class="chev" aria-hidden="true"></span>Archivos <small id="files-count"></small></button></h2><span class="icon-btn files-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span></div>
+      <div id="files-body" class="fold-body">
+        <div id="files-filters" class="files-filters" role="group" aria-label="Filtrar archivos"></div>
+        <div id="files-grid" class="files-grid"></div>
+      </div>
+    </section>
   </aside>
 </div>
+
+<dialog id="modal-room" class="modal" aria-labelledby="mr-title">
+  <form method="dialog" id="new-room" class="stack">
+    <h2 id="mr-title">Nueva sala</h2>
+    <input id="new-room-name" maxlength="60" placeholder="Nombre de la sala" required>
+    <label class="field">Proyecto
+      <select id="new-room-project"><option value="">Carpeta predeterminada</option></select>
+    </label>
+    <p id="new-room-path" class="caption path"></p>
+    <label class="field">Orquestador
+      <select id="new-room-orch"><option value="claude" selected>Claude</option><option value="codex">Codex</option><option value="random">Aleatorio</option></select>
+    </label>
+    <fieldset class="team-pick">
+      <legend>Equipo</legend>
+      <label class="check"><input type="radio" name="new-room-team" value="auto" checked> Lo arma el orquestador</label>
+      <label class="check"><input type="radio" name="new-room-team" value="preset"> Clásico: orquestador, Codex y Claude</label>
+      <p class="caption">El orquestador propone y crea a los agentes que haga falta; el clásico trae tres ya listos.</p>
+    </fieldset>
+    <p id="new-room-error" class="caption warn" role="alert"></p>
+    <div class="row end"><button type="button" data-close>Cancelar</button><button type="button" id="new-room-retry" hidden>Reintentar</button><button class="primary" id="new-room-submit" disabled>Crear</button></div>
+  </form>
+</dialog>
+
+<dialog id="modal-projects" class="modal wide" aria-labelledby="mp-title">
+  <div class="stack">
+    <div class="section-head"><h2 id="mp-title">Proyectos</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <p class="caption">Carpetas donde trabajan los agentes. Se eligen al crear una sala. No se pueden borrar desde aquí.</p>
+    <ul id="proj-list" class="proj-list"></ul>
+    <form id="proj-form" class="stack">
+      <h3 id="proj-form-title" class="eyebrow">Añadir proyecto</h3>
+      <input id="proj-name" maxlength="60" placeholder="Nombre" aria-label="Nombre del proyecto" required>
+      <input id="proj-path" placeholder="Ruta absoluta de la carpeta" aria-label="Ruta de la carpeta" required>
+      <p id="proj-error" class="caption warn" role="alert"></p>
+      <div class="row end"><button type="button" id="proj-cancel" hidden>Cancelar edición</button><button class="primary" id="proj-submit">Añadir</button></div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="modal-agent" class="modal" aria-labelledby="ma-title">
+  <form method="dialog" id="add-agent" class="stack">
+    <h2 id="ma-title">Nuevo agente</h2>
+    <input id="a-name" maxlength="24" placeholder="Nombre" required>
+    <div class="row nowrap"><select id="a-engine" aria-label="Motor"></select><select id="a-effort" aria-label="Esfuerzo"></select></div>
+    <input id="a-model" maxlength="64" placeholder="Modelo (vacío = por defecto)">
+    <textarea id="a-persona" rows="3" maxlength="1500" placeholder="Rol: p. ej. crítico de seguridad, revisa riesgos"></textarea>
+    <label class="check"><input type="checkbox" id="a-orch"> Orquestador</label>
+    <p id="agent-error" class="caption warn" role="alert"></p>
+    <div class="row end"><button type="button" data-close>Cancelar</button><button class="primary">Añadir</button></div>
+  </form>
+</dialog>
+
+
+<dialog id="modal-viewer" class="modal wide viewer" aria-labelledby="fv-title">
+  <div class="stack">
+    <div class="section-head"><h2 id="fv-title"></h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="fv-media" class="fv-media"></div>
+    <div class="row"><button type="button" id="fv-goto">Ir al mensaje</button><span id="fv-meta" class="caption"></span></div>
+  </div>
+</dialog>
+
+<dialog id="modal-history"class="modal wide" aria-labelledby="mh-title">
+  <div class="stack">
+    <div class="section-head"><h2 id="mh-title">Historial</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="row nowrap">
+      <input id="h-search" type="search" placeholder="Buscar texto…" aria-label="Buscar en el historial">
+      <select id="h-type" aria-label="Filtrar por tipo">
+        <option value="">Todo</option><option value="message">Mensajes</option><option value="approval">Aprobaciones</option><option value="task">Encargos</option><option value="invocation">Invocaciones</option><option value="call">Llamadas</option>
+      </select>
+      <select id="h-agent" aria-label="Filtrar por agente"></select>
+    </div>
+    <p id="h-count" class="caption"></p>
+    <div id="h-list" class="h-list"></div>
+  </div>
+</dialog>
+
+<dialog id="modal-rules" class="modal wide" aria-labelledby="mu-title">
+  <div class="stack">
+    <div class="section-head"><h2 id="mu-title">Reglas de permisos</h2><button type="button" data-close class="icon-btn small" aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="row">
+      <div class="seg" role="group" aria-label="Modo de edición"><button type="button" id="r-mode-table" aria-pressed="true">Tabla</button><button type="button" id="r-mode-text" aria-pressed="false">Texto</button></div>
+      <span class="info"><button type="button" class="info-btn" aria-label="Más información" aria-expanded="false">i</button><span class="info-text" role="note">Aprobadas: comandos que Claude puede ejecutar sin preguntar. Pasan por ti: acciones que siempre te consultan (etiqueta + patrón regex). Si el servidor no guarda quién decidió o cuándo, aparece «—».</span></span>
+    </div>
+    <div id="r-table-box"><table class="rules"><thead><tr><th>Regla</th><th>Estado</th><th>Ámbito</th><th>Origen</th><th>Decidió</th><th></th></tr></thead><tbody id="r-body"></tbody></table>
+      <div class="row"><button type="button" id="r-add-allow">+ Regla aprobada</button><button type="button" id="r-add-sens">+ Pasa por mí</button><button type="button" id="r-clean-legacy" hidden>Quitar rechazos antiguos</button></div></div>
+    <div id="r-text-box" hidden class="stack">
+      <label class="field">Reglas aprobadas (una por línea)<textarea id="s-allow" rows="5" placeholder="Bash(npm run build:*)"></textarea></label>
+      <label class="field">Pasan por mí: «Etiqueta | patrón regex», una por línea<textarea id="s-sensitive" rows="6"></textarea></label>
+    </div>
+    <p id="r-error" class="caption warn" role="alert"></p>
+    <div class="row end"><button type="button" id="r-undo">Deshacer cambios</button><button type="button" id="r-save" class="primary">Guardar</button></div>
+  </div>
+</dialog>
 </body></html>

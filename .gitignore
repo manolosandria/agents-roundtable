@@ -16,3 +16,11 @@ data/limits.json
 data/limits-debug.jsonl
 # Notas internas de coordinación de la mesa.
 estado.md
+# Archivos temporales y locales.
+tmp/
+data/server.log
+data/commit-msg.txt
+.env
+.env.*
+.venv/
+venv/
